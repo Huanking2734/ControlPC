@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("ControlPC.Agent")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+849d61a4513e83acb72b1be80e493451fbb94f07")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+3d149075e4441234846a5c2e6b4532169acb9e37")]
 [assembly: System.Reflection.AssemblyProductAttribute("ControlPC.Agent")]
 [assembly: System.Reflection.AssemblyTitleAttribute("ControlPC.Agent")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
