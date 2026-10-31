@@ -1,22 +1,24 @@
+
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Configurar como servicio de Windows
 builder.Host.UseWindowsService(options =>
 {
     options.ServiceName = "ControlPC";
 });
 
-// Por ahora, aceptar conexiones solamente desde esta PC
+// Por ahora, solo acepta conexiones de esta PC
 builder.WebHost.UseUrls("http://127.0.0.1:5055");
 
 var app = builder.Build();
 
-// Obtener el nombre de Windows
-string nombrePC = Environment.MachineName;
-
-// Ubicación donde guardamos el ID
+// Carpeta donde guardamos los datos
 string carpeta = Path.Combine(
     Environment.GetFolderPath(
         Environment.SpecialFolder.CommonApplicationData),
@@ -25,9 +27,9 @@ string carpeta = Path.Combine(
 
 Directory.CreateDirectory(carpeta);
 
+// Identificador permanente de la PC
 string archivoID = Path.Combine(carpeta, "id.txt");
 
-// Leer el ID existente
 string id;
 
 if (File.Exists(archivoID))
@@ -40,15 +42,58 @@ else
     File.WriteAllText(archivoID, id);
 }
 
-// Primera función de nuestra API
+// Crear el token de seguridad
+string archivoToken = Path.Combine(carpeta, "api-token.txt");
+
+string token;
+
+if (File.Exists(archivoToken))
+{
+    token = File.ReadAllText(archivoToken).Trim();
+}
+else
+{
+    token = Convert.ToBase64String(
+        RandomNumberGenerator.GetBytes(32)
+    );
+
+    File.WriteAllText(archivoToken, token);
+}
+
+// Comprobar el token en cada solicitud
+app.Use(async (context, next) =>
+{
+    string tokenRecibido =
+        context.Request.Headers["X-ControlPC-Token"].ToString();
+
+    byte[] esperado = Encoding.UTF8.GetBytes(token);
+    byte[] recibido = Encoding.UTF8.GetBytes(tokenRecibido);
+
+    if (!CryptographicOperations.FixedTimeEquals(
+        esperado, recibido))
+    {
+        context.Response.StatusCode = 401;
+
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "Acceso no autorizado"
+        });
+
+        return;
+    }
+
+    await next();
+});
+
+// Consultar el estado de la PC
 app.MapGet("/api/status", () =>
 {
     return Results.Ok(new
     {
-        nombre = nombrePC,
+        nombre = Environment.MachineName,
         identificador = id,
         estado = "Funcionando",
-        version = "0.1"
+        version = "0.2"
     });
 });
 
