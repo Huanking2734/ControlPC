@@ -10,11 +10,10 @@
 using System;
 using System.Reflection;
 
-[assembly: Microsoft.Extensions.Configuration.UserSecrets.UserSecretsIdAttribute("dotnet-ControlPC.Agent-2fa46e31-9958-4149-bad4-68fea5f084ad")]
 [assembly: System.Reflection.AssemblyCompanyAttribute("ControlPC.Agent")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+d178b8a8ebcbbb42b586863dcf5052d3edca0e0c")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+849d61a4513e83acb72b1be80e493451fbb94f07")]
 [assembly: System.Reflection.AssemblyProductAttribute("ControlPC.Agent")]
 [assembly: System.Reflection.AssemblyTitleAttribute("ControlPC.Agent")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
