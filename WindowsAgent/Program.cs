@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.IO;
 using System.Management;
 using System.Diagnostics;   
@@ -92,14 +93,29 @@ app.Use(async (context, next) =>
 });
 
 // Consultar el estado de la PC
+// Consultar estado e información del sistema
 app.MapGet("/api/status", () =>
 {
+    string versionWindows = "Desconocida";
+
+    using (RegistryKey? clave = Registry.LocalMachine.OpenSubKey(
+        @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+    {
+        versionWindows = clave?.GetValue("ProductName")?.ToString()
+            ?? "Desconocida";
+    }
+
     return Results.Ok(new
     {
         nombre = Environment.MachineName,
         identificador = id,
         estado = "Funcionando",
-        version = "0.2"
+        version = "0.3",
+        sistemaOperativo = versionWindows,
+        arquitectura = Environment.Is64BitOperatingSystem ? "64 bits" : "32 bits",
+        tiempoEncendida = TimeSpan.FromMilliseconds(
+            Environment.TickCount64
+        ).ToString(@"d\.hh\:mm\:ss")
     });
 });
 
