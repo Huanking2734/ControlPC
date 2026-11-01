@@ -1,4 +1,5 @@
-
+using System.Management;
+using System.Diagnostics;   
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
@@ -94,6 +95,32 @@ app.MapGet("/api/status", () =>
         identificador = id,
         estado = "Funcionando",
         version = "0.2"
+    });
+});
+
+app.MapGet("/api/equipo", () =>
+{
+    int procesadoresLogicos = Environment.ProcessorCount;
+
+    double ramTotal = 0;
+    double ramDisponible = 0;
+
+    using (ManagementObjectSearcher buscador =
+        new ManagementObjectSearcher(
+            "SELECT TotalVisibleMemorySize, FreePhysicalMemory FROM Win32_OperatingSystem"))
+    {
+        foreach (ManagementObject resultado in buscador.Get())
+        {
+            ramTotal = Convert.ToDouble(resultado["TotalVisibleMemorySize"]);
+            ramDisponible = Convert.ToDouble(resultado["FreePhysicalMemory"]);
+        }
+    }
+
+    return Results.Ok(new
+    {
+        procesadoresLogicos = procesadoresLogicos,
+        ramTotalGB = Math.Round(ramTotal / 1024 / 1024, 2),
+        ramDisponibleGB = Math.Round(ramDisponible / 1024 / 1024, 2)
     });
 });
 
