@@ -1,3 +1,4 @@
+using System.IO;
 using System.Management;
 using System.Diagnostics;   
 using System.Security.Cryptography;
@@ -122,6 +123,21 @@ app.MapGet("/api/equipo", () =>
         ramTotalGB = Math.Round(ramTotal / 1024 / 1024, 2),
         ramDisponibleGB = Math.Round(ramDisponible / 1024 / 1024, 2)
     });
+});
+app.MapGet("/api/discos", () =>
+{
+    var discos = DriveInfo.GetDrives()
+        .Where(d => d.IsReady)
+        .Select(d => new
+        {
+            unidad = d.Name,
+            nombre = d.VolumeLabel,
+            espacioTotalGB = Math.Round((double)d.TotalSize / 1024 / 1024 / 1024, 2),
+            espacioDisponibleGB = Math.Round((double)d.AvailableFreeSpace / 1024 / 1024 / 1024, 2),
+            espacioUsadoGB = Math.Round((double)(d.TotalSize - d.AvailableFreeSpace) / 1024 / 1024 / 1024, 2)
+        });
+
+    return Results.Ok(discos);
 });
 
 app.Run();
