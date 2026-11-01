@@ -19,7 +19,11 @@ builder.Host.UseWindowsService(options =>
 builder.WebHost.UseUrls("http://127.0.0.1:5055");
 
 var app = builder.Build();
-
+using var cpu = new PerformanceCounter(
+    "Processor",
+    "% Processor Time",
+    "_Total"
+);
 // Carpeta donde guardamos los datos
 string carpeta = Path.Combine(
     Environment.GetFolderPath(
@@ -138,6 +142,39 @@ app.MapGet("/api/discos", () =>
         });
 
     return Results.Ok(discos);
+});
+app.MapGet("/api/rendimiento", async () =>
+{
+    cpu.NextValue();
+
+    await Task.Delay(1000);
+
+    double usoCPU = cpu.NextValue();
+
+    double ramTotal = 0;
+    double ramDisponible = 0;
+
+    using (ManagementObjectSearcher buscador =
+        new ManagementObjectSearcher(
+            "SELECT TotalVisibleMemorySize, FreePhysicalMemory FROM Win32_OperatingSystem"))
+    {
+        foreach (ManagementObject resultado in buscador.Get())
+        {
+            ramTotal = Convert.ToDouble(resultado["TotalVisibleMemorySize"]);
+            ramDisponible = Convert.ToDouble(resultado["FreePhysicalMemory"]);
+        }
+    }
+
+    double ramUsada = ramTotal - ramDisponible;
+    double porcentajeRAM = (ramUsada / ramTotal) * 100;
+
+    return Results.Ok(new
+    {
+        usoCPU = Math.Round(usoCPU, 2),
+        ramUsadaGB = Math.Round(ramUsada / 1024 / 1024, 2),
+        ramDisponibleGB = Math.Round(ramDisponible / 1024 / 1024, 2),
+        porcentajeRAM = Math.Round(porcentajeRAM, 2)
+    });
 });
 
 app.Run();
