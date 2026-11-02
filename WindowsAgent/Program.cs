@@ -236,26 +236,60 @@ app.Use(async (context, next) =>
     string ruta = context.Request.Path.Value ?? "";
 
     // El celular puede autenticarse con su propia credencial
-    if (ruta == "/api/desvinculacion/confirmar")
+  // El celular puede autorizarse mediante un codigo temporal
+if (ruta == "/api/emparejamiento/autorizar")
+{
+    await next();
+    return;
+}
+// El celular puede consultar informacion basica de la PC
+if (
+    ruta == "/api/status" ||
+    ruta == "/api/procesos" ||
+    ruta == "/api/eventos" ||
+    ruta == "/api/alertas"
+)
+{
+    string tokenDispositivo =
+        context.Request.Headers["X-ControlPC-Token"].ToString();
+
+    if (dispositivosAutorizados.Validar(tokenDispositivo))
     {
-        string tokenDispositivo =
-            context.Request.Headers["X-ControlPC-Token"].ToString();
-
-        if (dispositivosAutorizados.Validar(tokenDispositivo))
-        {
-            await next();
-            return;
-        }
-
-        context.Response.StatusCode = 401;
-
-        await context.Response.WriteAsJsonAsync(new
-        {
-            error = "Dispositivo no autorizado."
-        });
-
+        await next();
         return;
     }
+
+    context.Response.StatusCode = 401;
+
+    await context.Response.WriteAsJsonAsync(new
+    {
+        error = "Dispositivo no autorizado."
+    });
+
+    return;
+}
+
+// El celular puede autenticarse con su propia credencial
+if (ruta == "/api/desvinculacion/confirmar")
+{
+    string tokenDispositivo =
+        context.Request.Headers["X-ControlPC-Token"].ToString();
+
+    if (dispositivosAutorizados.Validar(tokenDispositivo))
+    {
+        await next();
+        return;
+    }
+
+    context.Response.StatusCode = 401;
+
+    await context.Response.WriteAsJsonAsync(new
+    {
+        error = "Dispositivo no autorizado."
+    });
+
+    return;
+}
 
     // Las demas rutas requieren el token de la PC
     string tokenRecibido =
