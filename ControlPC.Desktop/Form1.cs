@@ -2,11 +2,14 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using ControlPC.Desktop.Servicios;
+using System.Text.Json;
 
 namespace ControlPC.Desktop
 {
     public partial class Form1 : Form
     {
+        private readonly ConexionAgente conexion = new ConexionAgente();
         public Form1()
         {
             InitializeComponent();
@@ -35,17 +38,36 @@ namespace ControlPC.Desktop
             botonQR.Location = new Point(35, 160);
             botonQR.Size = new Size(200, 45);
 
-            botonQR.Click += (sender, e) =>
-            {
-                MessageBox.Show(
-                    "Proximamente mostraremos aqui el codigo QR.",
-                    "ControlPC"
-                );
-            };
+           botonQR.Click += async (sender, e) =>
+{
+    try
+    {
+        string respuesta = await conexion.GenerarCodigoQR();
+
+        using JsonDocument documento = JsonDocument.Parse(respuesta);
+
+        string codigo = documento.RootElement
+            .GetProperty("codigo").GetString() ?? "";
+
+        MessageBox.Show(
+            "Código temporal generado:\n\n" + codigo +
+            "\n\nVence en 120 segundos.",
+            "ControlPC"
+        );
+    }
+    catch (Exception error)
+    {
+        MessageBox.Show(
+            "No se pudo conectar con el agente:\n\n" + error.Message,
+            "Error de conexión"
+        );
+    }
+};
 
             Controls.Add(titulo);
             Controls.Add(estado);
             Controls.Add(botonQR);
         }
     }
+    
 }
