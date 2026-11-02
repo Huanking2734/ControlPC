@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using System.Text.Json;
+using System.Security.Cryptography.X509Certificates;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -18,7 +19,32 @@ builder.Host.UseWindowsService(options =>
 });
 
 // Por ahora, solo acepta conexiones de esta PC
-builder.WebHost.UseUrls("http://127.0.0.1:5055");
+var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+store.Open(OpenFlags.ReadOnly);
+
+var certificado = store.Certificates
+    .Find(
+        X509FindType.FindByThumbprint,
+        "B10C8928142848F1DAC3769439702BB22E1BE941",
+        false
+    )
+    .OfType<X509Certificate2>()
+    .FirstOrDefault();
+
+store.Close();
+
+if (certificado == null || !certificado.HasPrivateKey)
+{
+    throw new Exception("No se encontro el certificado HTTPS de ControlPC.");
+}
+
+builder.WebHost.ConfigureKestrel(opciones =>
+{
+    opciones.ListenAnyIP(5055, escucha =>
+    {
+        escucha.UseHttps(certificado);
+    });
+});
 
 var app = builder.Build();
 var emparejamiento = new ControlPC.Agent.Emparejamiento();
@@ -164,6 +190,11 @@ string carpeta = Path.Combine(
 );
 
 Directory.CreateDirectory(carpeta);
+var dispositivosAutorizados =
+    new ControlPC.Agent.DispositivosAutorizados(carpeta);
+
+    var codigoDesvinculacion =
+    new ControlPC.Agent.CodigoDesvinculacion();
 
 // Identificador permanente de la PC
 string archivoID = Path.Combine(carpeta, "id.txt");
@@ -199,8 +230,34 @@ else
 }
 
 // Comprobar el token en cada solicitud
+
 app.Use(async (context, next) =>
 {
+    string ruta = context.Request.Path.Value ?? "";
+
+    // El celular puede autenticarse con su propia credencial
+    if (ruta == "/api/desvinculacion/confirmar")
+    {
+        string tokenDispositivo =
+            context.Request.Headers["X-ControlPC-Token"].ToString();
+
+        if (dispositivosAutorizados.Validar(tokenDispositivo))
+        {
+            await next();
+            return;
+        }
+
+        context.Response.StatusCode = 401;
+
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "Dispositivo no autorizado."
+        });
+
+        return;
+    }
+
+    // Las demas rutas requieren el token de la PC
     string tokenRecibido =
         context.Request.Headers["X-ControlPC-Token"].ToString();
 
@@ -214,7 +271,7 @@ app.Use(async (context, next) =>
 
         await context.Response.WriteAsJsonAsync(new
         {
-            error = "Acceso no autorizado"
+            error = "Acceso no autorizado."
         });
 
         return;
@@ -222,6 +279,7 @@ app.Use(async (context, next) =>
 
     await next();
 });
+
 
 app.MapPost("/api/emparejamiento/generar", () =>
 {
@@ -231,6 +289,114 @@ app.MapPost("/api/emparejamiento/generar", () =>
     {
         codigo = codigo,
         venceEnSegundos = 120
+    });
+});
+
+// Generar codigo para desvincular el celular
+app.MapPost("/api/desvinculacion/generar", () =>
+{
+    string? dispositivoId = dispositivosAutorizados.ObtenerId();
+
+    if (dispositivoId == null)
+    {
+        return Results.NotFound(new
+        {
+            mensaje = "No hay ningun celular autorizado."
+        });
+    }
+
+    try
+    {
+        string codigo = codigoDesvinculacion.Generar(dispositivoId);
+
+        return Results.Ok(new
+        {
+            codigo = codigo,
+            venceEnSegundos = 120,
+            mensaje = "Codigo de confirmacion generado."
+        });
+    }
+    catch (InvalidOperationException)
+    {
+        return Results.StatusCode(429);
+    }
+});
+
+
+// Confirmar la desvinculacion del celular
+app.MapPost("/api/desvinculacion/confirmar", (HttpRequest request) =>
+{
+    string codigo = request.Headers["X-ControlPC-Codigo"].ToString();
+    string token = request.Headers["X-ControlPC-Token"].ToString();
+
+    if (string.IsNullOrWhiteSpace(codigo) ||
+        string.IsNullOrWhiteSpace(token))
+    {
+        return Results.BadRequest(new
+        {
+            mensaje = "Falta el codigo o la credencial del celular."
+        });
+    }
+
+    if (!dispositivosAutorizados.Validar(token))
+    {
+        return Results.Unauthorized();
+    }
+
+    string? dispositivoId = dispositivosAutorizados.ObtenerId();
+
+    if (dispositivoId == null ||
+        !codigoDesvinculacion.Validar(codigo, dispositivoId))
+    {
+        return Results.Unauthorized();
+    }
+
+    bool revocado = dispositivosAutorizados.Revocar(dispositivoId);
+
+    if (!revocado)
+    {
+        return Results.NotFound();
+    }
+
+    return Results.Ok(new
+    {
+        mensaje = "Celular desvinculado correctamente."
+    });
+});
+
+
+app.MapPost("/api/emparejamiento/autorizar", (HttpRequest request) =>
+{
+    string codigo = request.Headers["X-ControlPC-Codigo"].ToString();
+    string nombre = request.Headers["X-ControlPC-Dispositivo"].ToString();
+
+    if (string.IsNullOrWhiteSpace(codigo))
+        return Results.BadRequest(new { mensaje = "Falta el codigo temporal." });
+
+    if (string.IsNullOrWhiteSpace(nombre))
+        return Results.BadRequest(new { mensaje = "Falta el nombre del dispositivo." });
+
+    if (nombre.Length > 50)
+        return Results.BadRequest(new { mensaje = "El nombre es demasiado largo." });
+
+    if (!emparejamiento.ValidarCodigo(codigo))
+        return Results.Unauthorized();
+
+  if (dispositivosAutorizados.TieneDispositivoAutorizado())
+{
+    return Results.Conflict(new
+    {
+        mensaje = "Esta PC ya tiene un celular autorizado."
+    });
+}
+
+var dispositivo = dispositivosAutorizados.Registrar(nombre);
+
+    return Results.Ok(new
+    {
+        id = dispositivo.id,
+        token = dispositivo.token,
+        mensaje = "Dispositivo autorizado correctamente."
     });
 });
 
