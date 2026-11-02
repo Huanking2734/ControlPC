@@ -21,7 +21,7 @@ builder.WebHost.UseUrls("http://127.0.0.1:5055");
 
 var app = builder.Build();
 var procesosDetectados = new List<object>();
-
+var alertasDetectadas = new List<object>();
 var bloqueoProcesos = new object();
 var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
 
@@ -39,6 +39,24 @@ monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
         if (procesosDetectados.Count > 200)
         {
             procesosDetectados.RemoveAt(0);
+        }
+
+        // Detectar actividad de Windows Installer
+        if (nombre.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            alertasDetectadas.Add(new
+            {
+                tipo = "Windows Installer",
+                nombre = nombre,
+                pid = pid,
+                hora = hora.ToString("yyyy-MM-dd HH:mm:ss"),
+                mensaje = "Se detectó actividad de Windows Installer."
+            });
+
+            if (alertasDetectadas.Count > 200)
+            {
+                alertasDetectadas.RemoveAt(0);
+            }
         }
     }
 };
@@ -265,6 +283,13 @@ app.MapGet("/api/eventos", () =>
     lock (bloqueoProcesos)
     {
         return Results.Ok(procesosDetectados.ToList());
+    }
+});
+app.MapGet("/api/alertas", () =>
+{
+    lock (bloqueoProcesos)
+    {
+        return Results.Ok(alertasDetectadas.ToList());
     }
 });
 app.Run();
