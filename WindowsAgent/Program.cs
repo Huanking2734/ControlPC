@@ -193,4 +193,48 @@ app.MapGet("/api/rendimiento", async () =>
     });
 });
 
+app.MapGet("/api/procesos", () =>
+{
+    var procesos = new List<object>();
+
+    foreach (Process proceso in Process.GetProcesses())
+    {
+        using (proceso)
+        {
+            string? ruta = null;
+            string? inicio = null;
+
+            try
+            {
+                ruta = proceso.MainModule?.FileName;
+            }
+            catch
+            {
+                // Algunos procesos tienen acceso restringido.
+            }
+
+            try
+            {
+                inicio = proceso.StartTime.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            catch
+            {
+                // La fecha puede no estar disponible.
+            }
+
+            procesos.Add(new
+            {
+                nombre = proceso.ProcessName,
+                pid = proceso.Id,
+                ruta = ruta,
+                inicio = inicio
+            });
+        }
+    }
+
+    return Results.Ok(
+        procesos.OrderBy(p => p.GetType().GetProperty("nombre")?.GetValue(p))
+    );
+});
+
 app.Run();
