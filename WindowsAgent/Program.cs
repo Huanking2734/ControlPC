@@ -21,6 +21,7 @@ builder.Host.UseWindowsService(options =>
 builder.WebHost.UseUrls("http://127.0.0.1:5055");
 
 var app = builder.Build();
+var emparejamiento = new ControlPC.Agent.Emparejamiento();
 string archivoAlertas = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
     "ControlPC",
@@ -220,6 +221,17 @@ app.Use(async (context, next) =>
     }
 
     await next();
+});
+
+app.MapPost("/api/emparejamiento/generar", () =>
+{
+    string codigo = emparejamiento.GenerarCodigo();
+
+    return Results.Ok(new
+    {
+        codigo = codigo,
+        venceEnSegundos = 120
+    });
 });
 
 // Consultar el estado de la PC
