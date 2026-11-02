@@ -7,6 +7,7 @@ using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
+using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,8 +21,35 @@ builder.Host.UseWindowsService(options =>
 builder.WebHost.UseUrls("http://127.0.0.1:5055");
 
 var app = builder.Build();
+string archivoAlertas = Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+    "ControlPC",
+    "alertas.json"
+);
+
+Directory.CreateDirectory(Path.GetDirectoryName(archivoAlertas)!);
 var procesosDetectados = new List<object>();
 var alertasDetectadas = new List<object>();
+// Recuperar las alertas guardadas anteriormente
+if (File.Exists(archivoAlertas))
+{
+    try
+    {
+        var alertasGuardadas =
+            JsonSerializer.Deserialize<List<JsonElement>>(
+                File.ReadAllText(archivoAlertas)
+            );
+
+        if (alertasGuardadas != null)
+        {
+            alertasDetectadas.AddRange(alertasGuardadas);
+        }
+    }
+    catch
+    {
+        Console.WriteLine("No se pudieron recuperar las alertas guardadas.");
+    }
+}
 var bloqueoProcesos = new object();
 var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
 
@@ -108,6 +136,14 @@ monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
             {
                 alertasDetectadas.RemoveAt(0);
             }
+            // Guardar las alertas en el archivo JSON
+File.WriteAllText(
+    archivoAlertas,
+    JsonSerializer.Serialize(
+        alertasDetectadas,
+        new JsonSerializerOptions { WriteIndented = true }
+    )
+);
         }
     }
 };
