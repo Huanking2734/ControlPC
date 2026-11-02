@@ -20,6 +20,30 @@ builder.Host.UseWindowsService(options =>
 builder.WebHost.UseUrls("http://127.0.0.1:5055");
 
 var app = builder.Build();
+var procesosDetectados = new List<object>();
+
+var bloqueoProcesos = new object();
+var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
+
+monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
+{
+    lock (bloqueoProcesos)
+    {
+        procesosDetectados.Add(new
+        {
+            nombre = nombre,
+            pid = pid,
+            hora = hora.ToString("yyyy-MM-dd HH:mm:ss")
+        });
+
+        if (procesosDetectados.Count > 200)
+        {
+            procesosDetectados.RemoveAt(0);
+        }
+    }
+};
+
+monitorProcesos.Iniciar();
 using var cpu = new PerformanceCounter(
     "Processor",
     "% Processor Time",
@@ -236,5 +260,11 @@ app.MapGet("/api/procesos", () =>
         procesos.OrderBy(p => p.GetType().GetProperty("nombre")?.GetValue(p))
     );
 });
-
+app.MapGet("/api/eventos", () =>
+{
+    lock (bloqueoProcesos)
+    {
+        return Results.Ok(procesosDetectados.ToList());
+    }
+});
 app.Run();
