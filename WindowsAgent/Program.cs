@@ -25,8 +25,55 @@ var alertasDetectadas = new List<object>();
 var bloqueoProcesos = new object();
 var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
 
+
 monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
 {
+    string ruta = "";
+    string argumentos = "";
+
+    // Obtener la ruta y los argumentos del proceso
+    try
+    {
+        using var buscador = new ManagementObjectSearcher(
+            $"SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = {pid}"
+        );
+
+        using var resultados = buscador.Get();
+
+        foreach (ManagementObject proceso in resultados)
+        {
+            ruta = proceso["ExecutablePath"]?.ToString() ?? "";
+            argumentos = proceso["CommandLine"]?.ToString() ?? "";
+            proceso.Dispose();
+        }
+    }
+    catch
+    {
+        // Algunos procesos no permiten consultar estos datos
+    }
+
+    string nombreMinuscula = nombre.ToLowerInvariant();
+    string argumentosMinuscula = argumentos.ToLowerInvariant();
+
+    bool esWindowsInstaller =
+        nombreMinuscula == "msiexec.exe";
+
+    bool nombreConocido =
+        nombreMinuscula == "setup.exe" ||
+        nombreMinuscula == "install.exe" ||
+        nombreMinuscula == "installer.exe";
+
+    bool argumentosDeInstalacion =
+        argumentosMinuscula.Contains(".msi") ||
+        argumentosMinuscula.Contains("/package") ||
+        argumentosMinuscula.Contains(" -install") ||
+        argumentosMinuscula.Contains(" --install");
+
+    bool posibleInstalador =
+        esWindowsInstaller ||
+        nombreConocido ||
+        argumentosDeInstalacion;
+
     lock (bloqueoProcesos)
     {
         procesosDetectados.Add(new
@@ -41,16 +88,20 @@ monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
             procesosDetectados.RemoveAt(0);
         }
 
-        // Detectar actividad de Windows Installer
-        if (nombre.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase))
+        if (posibleInstalador)
         {
             alertasDetectadas.Add(new
             {
-                tipo = "Windows Installer",
+                tipo = esWindowsInstaller
+                    ? "Windows Installer"
+                    : "Posible instalador",
                 nombre = nombre,
                 pid = pid,
+                ruta = ruta,
                 hora = hora.ToString("yyyy-MM-dd HH:mm:ss"),
-                mensaje = "Se detectó actividad de Windows Installer."
+                mensaje = esWindowsInstaller
+                    ? "Se detectó actividad de Windows Installer."
+                    : "Se detectó un proceso con características de instalador."
             });
 
             if (alertasDetectadas.Count > 200)
@@ -60,6 +111,7 @@ monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
         }
     }
 };
+
 
 monitorProcesos.Iniciar();
 using var cpu = new PerformanceCounter(
