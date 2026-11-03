@@ -57,6 +57,9 @@ string archivoAlertas = Path.Combine(
 Directory.CreateDirectory(Path.GetDirectoryName(archivoAlertas)!);
 var procesosDetectados = new List<object>();
 var alertasDetectadas = new List<object>();
+// Última ventana activa detectada por ControlPC Desktop
+object? ventanaActiva = null;
+var bloqueoVentana = new object();
 // Recuperar las alertas guardadas anteriormente
 if (File.Exists(archivoAlertas))
 {
@@ -247,13 +250,30 @@ if (
     ruta == "/api/status" ||
     ruta == "/api/procesos" ||
     ruta == "/api/eventos" ||
-    ruta == "/api/alertas"
+    ruta == "/api/alertas" ||
+    ruta == "/api/ventana-activa"
 )
 {
     string tokenDispositivo =
         context.Request.Headers["X-ControlPC-Token"].ToString();
 
-    if (dispositivosAutorizados.Validar(tokenDispositivo))
+    bool autorizado =
+        dispositivosAutorizados.Validar(tokenDispositivo);
+
+    // Permitir tambien el token permanente de la PC
+    if (ruta == "/api/ventana-activa")
+    {
+       byte[] tokenVentanaEsperado = Encoding.UTF8.GetBytes(token);
+byte[] tokenVentanaRecibido = Encoding.UTF8.GetBytes(tokenDispositivo);
+
+if (CryptographicOperations.FixedTimeEquals(
+    tokenVentanaEsperado, tokenVentanaRecibido))
+        {
+            autorizado = true;
+        }
+    }
+
+    if (autorizado)
     {
         await next();
         return;
@@ -268,7 +288,6 @@ if (
 
     return;
 }
-
 // El celular puede autenticarse con su propia credencial
 if (ruta == "/api/desvinculacion/confirmar")
 {
@@ -295,11 +314,11 @@ if (ruta == "/api/desvinculacion/confirmar")
     string tokenRecibido =
         context.Request.Headers["X-ControlPC-Token"].ToString();
 
-    byte[] esperado = Encoding.UTF8.GetBytes(token);
-    byte[] recibido = Encoding.UTF8.GetBytes(tokenRecibido);
+    byte[] tokenPcEsperado = Encoding.UTF8.GetBytes(token);
+byte[] tokenPcRecibido = Encoding.UTF8.GetBytes(tokenRecibido);
 
-    if (!CryptographicOperations.FixedTimeEquals(
-        esperado, recibido))
+if (CryptographicOperations.FixedTimeEquals(
+    tokenPcEsperado, tokenPcRecibido))
     {
         context.Response.StatusCode = 401;
 
@@ -592,4 +611,46 @@ app.MapGet("/api/alertas", () =>
         return Results.Ok(alertasDetectadas.ToList());
     }
 });
+// Recibir la ventana activa desde ControlPC Desktop
+app.MapPost("/api/ventana-activa", (VentanaActiva datos) =>
+{
+    if (string.IsNullOrWhiteSpace(datos.Nombre) ||
+        string.IsNullOrWhiteSpace(datos.Titulo))
+    {
+        return Results.BadRequest(new
+        {
+            mensaje = "Faltan datos de la ventana activa."
+        });
+    }
+
+    lock (bloqueoVentana)
+    {
+        ventanaActiva = new
+        {
+            nombre = datos.Nombre,
+            titulo = datos.Titulo,
+            pid = datos.Pid,
+            hora = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+        };
+    }
+
+    return Results.Ok(new
+    {
+        mensaje = "Ventana activa recibida."
+    });
+});
+
+// Consultar la última ventana activa desde Android
+app.MapGet("/api/ventana-activa", () =>
+{
+    lock (bloqueoVentana)
+    {
+        return Results.Ok(ventanaActiva);
+    }
+});
 app.Run();
+public record VentanaActiva(
+    string Nombre,
+    string Titulo,
+    int Pid
+);

@@ -1,8 +1,9 @@
-
 using System;
 using System.Drawing;
 using System.Text.Json;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using System.Diagnostics;
 using QRCoder;
 using ControlPC.Desktop.Servicios;
 
@@ -13,7 +14,23 @@ namespace ControlPC.Desktop
         private PictureBox imagenQR;
         private Label estado;
         private Label vencimiento;
+
         private readonly ConexionAgente conexion = new ConexionAgente();
+
+        private System.Windows.Forms.Timer monitorVentana;
+        private bool enviandoVentana = false;
+
+        // Funciones de Windows para detectar la ventana activa
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetWindowText(
+            IntPtr ventana, System.Text.StringBuilder texto, int cantidad);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(
+            IntPtr ventana, out uint procesoId);
 
         public Form1()
         {
@@ -42,6 +59,7 @@ namespace ControlPC.Desktop
             botonQR.Text = "Generar codigo QR";
             botonQR.Location = new Point(35, 160);
             botonQR.Size = new Size(200, 45);
+
             botonQR.Click += async (sender, e) =>
             {
                 try
@@ -53,13 +71,14 @@ namespace ControlPC.Desktop
                     string respuesta = await conexion.GenerarCodigoQR();
 
                     using JsonDocument documento = JsonDocument.Parse(respuesta);
-                    string? codigo = documento.RootElement
-    .GetProperty("codigo").GetString();
 
-if (string.IsNullOrWhiteSpace(codigo))
-{
-    throw new Exception("El agente no devolvio un codigo valido.");
-}
+                    string? codigo = documento.RootElement
+                        .GetProperty("codigo").GetString();
+
+                    if (string.IsNullOrWhiteSpace(codigo))
+                    {
+                        throw new Exception("El agente no devolvio un codigo valido.");
+                    }
 
                     int segundos = documento.RootElement
                         .GetProperty("venceEnSegundos").GetInt32();
@@ -73,6 +92,7 @@ if (string.IsNullOrWhiteSpace(codigo))
                     });
 
                     using QRCodeGenerator generador = new QRCodeGenerator();
+
                     using QRCodeData datos = generador.CreateQrCode(
                         contenidoQR,
                         QRCodeGenerator.ECCLevel.Q
@@ -81,11 +101,8 @@ if (string.IsNullOrWhiteSpace(codigo))
                     using QRCode qr = new QRCode(datos);
                     using Bitmap imagen = qr.GetGraphic(10);
 
-                    if (imagenQR != null)
-{
-    imagenQR.Image?.Dispose();
-    imagenQR.Image = new Bitmap(imagen);
-}
+                    imagenQR?.Image?.Dispose();
+                    imagenQR.Image = new Bitmap(imagen);
 
                     estado.Text = "Estado del agente: Conectado";
                     vencimiento.Text = "El codigo vence en " + segundos + " segundos.";
@@ -118,6 +135,80 @@ if (string.IsNullOrWhiteSpace(codigo))
             Controls.Add(botonQR);
             Controls.Add(imagenQR);
             Controls.Add(vencimiento);
+
+            // Iniciar el detector de ventanas cada 2 segundos
+            monitorVentana = new System.Windows.Forms.Timer();
+            monitorVentana.Interval = 2000;
+            monitorVentana.Tick += async (sender, e) =>
+            {
+                await DetectarVentanaActiva();
+            };
+
+            monitorVentana.Start();
+        }
+
+        private async Task DetectarVentanaActiva()
+        {
+            if (enviandoVentana)
+                return;
+
+            enviandoVentana = true;
+
+            try
+            {
+                IntPtr ventana = GetForegroundWindow();
+
+                if (ventana == IntPtr.Zero)
+                    return;
+
+                uint pid;
+                GetWindowThreadProcessId(ventana, out pid);
+
+                if (pid == 0 || pid == (uint)Process.GetCurrentProcess().Id)
+                    return;
+
+                System.Text.StringBuilder texto =
+                    new System.Text.StringBuilder(512);
+
+                GetWindowText(ventana, texto, texto.Capacity);
+
+                string titulo = texto.ToString();
+
+                if (string.IsNullOrWhiteSpace(titulo))
+                    return;
+
+                string nombre;
+
+                using (Process proceso = Process.GetProcessById((int)pid))
+                {
+                    nombre = proceso.ProcessName + ".exe";
+                }
+
+                await conexion.EnviarVentanaActivaAsync(
+                    nombre,
+                    titulo,
+                    (int)pid
+                );
+            }
+            catch
+            {
+                // Si el agente no responde, se volvera a intentar
+                // en el siguiente ciclo.
+            }
+            finally
+            {
+                enviandoVentana = false;
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            monitorVentana.Stop();
+            monitorVentana.Dispose();
+
+            imagenQR.Image?.Dispose();
+
+            base.OnFormClosed(e);
         }
     }
 }
