@@ -453,27 +453,27 @@ if (ruta == "/api/desvinculacion/confirmar")
     return;
 }
 
-    // Las demas rutas requieren el token de la PC
-    string tokenRecibido =
-        context.Request.Headers["X-ControlPC-Token"].ToString();
+    // Las demás rutas requieren el token de la PC
+string tokenRecibido =
+    context.Request.Headers["X-ControlPC-Token"].ToString();
 
-    byte[] tokenPcEsperado = Encoding.UTF8.GetBytes(token);
+byte[] tokenPcEsperado = Encoding.UTF8.GetBytes(token);
 byte[] tokenPcRecibido = Encoding.UTF8.GetBytes(tokenRecibido);
 
-if (CryptographicOperations.FixedTimeEquals(
+if (!CryptographicOperations.FixedTimeEquals(
     tokenPcEsperado, tokenPcRecibido))
+{
+    context.Response.StatusCode = 401;
+
+    await context.Response.WriteAsJsonAsync(new
     {
-        context.Response.StatusCode = 401;
+        error = "Acceso no autorizado."
+    });
 
-        await context.Response.WriteAsJsonAsync(new
-        {
-            error = "Acceso no autorizado."
-        });
+    return;
+}
 
-        return;
-    }
-
-    await next();
+await next();
 });
 
 

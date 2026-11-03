@@ -108,10 +108,16 @@ namespace ControlPC.Desktop
                     vencimiento.Text = "El codigo vence en " + segundos + " segundos.";
                 }
                 catch (Exception error)
-                {
-                    estado.Text = "Error al generar el QR";
-                    MessageBox.Show(error.Message, "ControlPC");
-                }
+{
+    estado.Text = "Error al generar el QR";
+
+    MessageBox.Show(
+        error.ToString(),
+        "Error detallado de ControlPC",
+        MessageBoxButtons.OK,
+        MessageBoxIcon.Error
+    );
+}
                 finally
                 {
                     botonQR.Enabled = true;
