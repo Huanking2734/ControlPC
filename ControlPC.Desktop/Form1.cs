@@ -19,6 +19,9 @@ namespace ControlPC.Desktop
 
         private System.Windows.Forms.Timer monitorVentana;
         private bool enviandoVentana = false;
+        private NotifyIcon iconoBandeja;
+private bool salirDeControlPC = false;
+        
 
         // Funciones de Windows para detectar la ventana activa
         [DllImport("user32.dll")]
@@ -151,8 +154,43 @@ namespace ControlPC.Desktop
             };
 
             monitorVentana.Start();
-        }
+            // Icono de ControlPC en la bandeja del sistema
+ContextMenuStrip menuBandeja = new ContextMenuStrip();
 
+ToolStripMenuItem abrir = new ToolStripMenuItem("Abrir ControlPC");
+abrir.Click += (sender, e) =>
+{
+    MostrarVentana();
+};
+
+ToolStripMenuItem salir = new ToolStripMenuItem("Salir de ControlPC");
+salir.Click += (sender, e) =>
+{
+    salirDeControlPC = true;
+    Close();
+};
+
+menuBandeja.Items.Add(abrir);
+menuBandeja.Items.Add(salir);
+
+iconoBandeja = new NotifyIcon();
+iconoBandeja.Icon = SystemIcons.Application;
+iconoBandeja.Text = "ControlPC";
+iconoBandeja.ContextMenuStrip = menuBandeja;
+iconoBandeja.Visible = true;
+
+iconoBandeja.DoubleClick += (sender, e) =>
+{
+    MostrarVentana();
+};
+        }
+        
+private void MostrarVentana()
+{
+    Show();
+    WindowState = FormWindowState.Normal;
+    Activate();
+}
         private async Task DetectarVentanaActiva()
         {
             if (enviandoVentana)
@@ -207,14 +245,29 @@ namespace ControlPC.Desktop
             }
         }
 
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            monitorVentana.Stop();
-            monitorVentana.Dispose();
+        protected override void OnFormClosing(FormClosingEventArgs e)
+{
+    if (!salirDeControlPC)
+    {
+        e.Cancel = true;
+        Hide();
+        return;
+    }
 
-            imagenQR.Image?.Dispose();
+    base.OnFormClosing(e);
+}
 
-            base.OnFormClosed(e);
-        }
+protected override void OnFormClosed(FormClosedEventArgs e)
+{
+    monitorVentana.Stop();
+    monitorVentana.Dispose();
+
+    imagenQR.Image?.Dispose();
+
+    iconoBandeja.Visible = false;
+    iconoBandeja.Dispose();
+
+    base.OnFormClosed(e);
+}
     }
 }
