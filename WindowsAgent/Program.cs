@@ -61,19 +61,40 @@ var alertasDetectadas = new List<object>();
 object? ventanaActiva = null;
 var bloqueoVentana = new object();
 // Recuperar las alertas guardadas anteriormente
+void AgregarAlertas(JsonElement elemento)
+{
+    if (elemento.ValueKind == JsonValueKind.Array)
+    {
+        foreach (JsonElement item in elemento.EnumerateArray())
+        {
+            AgregarAlertas(item);
+        }
+    }
+    else if (elemento.ValueKind == JsonValueKind.Object)
+    {
+        alertasDetectadas.Add(elemento.Clone());
+    }
+}
+
 if (File.Exists(archivoAlertas))
 {
     try
     {
-        var alertasGuardadas =
-            JsonSerializer.Deserialize<List<JsonElement>>(
+        JsonElement alertasGuardadas =
+            JsonSerializer.Deserialize<JsonElement>(
                 File.ReadAllText(archivoAlertas)
             );
 
-        if (alertasGuardadas != null)
-        {
-            alertasDetectadas.AddRange(alertasGuardadas);
-        }
+        AgregarAlertas(alertasGuardadas);
+
+        // Guardar nuevamente las alertas en una lista plana
+        File.WriteAllText(
+            archivoAlertas,
+            JsonSerializer.Serialize(
+                alertasDetectadas,
+                new JsonSerializerOptions { WriteIndented = true }
+            )
+        );
     }
     catch
     {
@@ -84,53 +105,169 @@ var bloqueoProcesos = new object();
 var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
 
 
-monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
-{
-    string ruta = "";
-    string argumentos = "";
 
-    // Obtener la ruta y los argumentos del proceso
+bool TieneCaracteristicasDeInstalador(
+    string ruta,
+    string argumentos,
+    string nombre
+)
+{
+    string nombreMinuscula = nombre.ToLowerInvariant();
+    string argumentosMinuscula = argumentos.ToLowerInvariant();
+    // Excluir procesos que no son instaladores
+if (
+    nombreMinuscula == "cmd.exe" ||
+    nombreMinuscula == "cmake.exe"
+)
+{
+    return false;
+}
+
+    if (nombreMinuscula == "msiexec.exe")
+        return true;
+
+    if (
+        nombreMinuscula == "setup.exe" ||
+        nombreMinuscula == "install.exe" ||
+        nombreMinuscula == "installer.exe"
+    )
+        return true;
+
+    if (argumentosMinuscula.Contains(".msi"))
+        return true;
+
+    if (string.IsNullOrWhiteSpace(ruta) || !File.Exists(ruta))
+        return false;
+
     try
     {
-        using var buscador = new ManagementObjectSearcher(
-            $"SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = {pid}"
-        );
+        var datos = System.Diagnostics.FileVersionInfo.GetVersionInfo(ruta);
 
-        using var resultados = buscador.Get();
+        string descripcion = (datos.FileDescription ?? "").ToLowerInvariant();
+        string producto = (datos.ProductName ?? "").ToLowerInvariant();
+        string original = (datos.OriginalFilename ?? "").ToLowerInvariant();
 
-        foreach (ManagementObject proceso in resultados)
-        {
-            ruta = proceso["ExecutablePath"]?.ToString() ?? "";
-            argumentos = proceso["CommandLine"]?.ToString() ?? "";
-            proceso.Dispose();
-        }
+        bool descripcionInstalador =
+            descripcion.Contains("installer") ||
+            descripcion.Contains("installation") ||
+            descripcion.Contains("setup");
+
+        bool nombreOriginalInstalador =
+            original.Contains("install") ||
+            original.Contains("setup");
+
+        bool productoConDescripcion =
+            !string.IsNullOrWhiteSpace(producto) &&
+            descripcionInstalador;
+
+        return descripcionInstalador ||
+               nombreOriginalInstalador ||
+               productoConDescripcion;
     }
     catch
     {
-        // Algunos procesos no permiten consultar estos datos
+        return false;
+    }
+}
+
+monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
+{
+    // Diagnóstico temporal: registrar todos los procesos detectados
+    try
+    {
+        File.AppendAllText(
+            @"C:\ProgramData\ControlPC\procesos-diagnostico.txt",
+            $"{DateTime.Now} | {nombre} | PID: {pid}\n"
+        );
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine("Error de diagnóstico: " + ex.Message);
     }
 
-    string nombreMinuscula = nombre.ToLowerInvariant();
-    string argumentosMinuscula = argumentos.ToLowerInvariant();
+    string ruta = "";
+    string argumentos = "";
 
-    bool esWindowsInstaller =
-        nombreMinuscula == "msiexec.exe";
+    // Intentar obtener la ruta y los argumentos del proceso
+    // hasta 3 veces por si Windows todavía no lo registró.
+    for (int intento = 0; intento < 3; intento++)
+    {
+        try
+        {
+            using var buscador = new ManagementObjectSearcher(
+                $"SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = {pid}"
+            );
 
-    bool nombreConocido =
-        nombreMinuscula == "setup.exe" ||
-        nombreMinuscula == "install.exe" ||
-        nombreMinuscula == "installer.exe";
+            using var resultados = buscador.Get();
 
-    bool argumentosDeInstalacion =
-        argumentosMinuscula.Contains(".msi") ||
-        argumentosMinuscula.Contains("/package") ||
-        argumentosMinuscula.Contains(" -install") ||
-        argumentosMinuscula.Contains(" --install");
+            foreach (ManagementObject proceso in resultados)
+            {
+                ruta = proceso["ExecutablePath"]?.ToString() ?? "";
+                argumentos = proceso["CommandLine"]?.ToString() ?? "";
+                proceso.Dispose();
+            }
+        }
+        catch
+        {
+            // Algunos procesos no permiten consultar estos datos.
+        }
 
-    bool posibleInstalador =
-        esWindowsInstaller ||
-        nombreConocido ||
-        argumentosDeInstalacion;
+        if (ruta != "" && argumentos != "")
+        {
+            break;
+        }
+
+        Thread.Sleep(200);
+    }
+
+string nombreMinuscula = nombre.ToLowerInvariant();
+
+bool esWindowsInstaller =
+    nombreMinuscula == "msiexec.exe";
+
+bool posibleInstalador =
+    TieneCaracteristicasDeInstalador(
+        ruta,
+        argumentos,
+        nombre
+    );
+    // Diagnóstico temporal de instaladores
+if (nombre.Contains("7z", StringComparison.OrdinalIgnoreCase))
+{
+    try
+    {
+        string diagnostico = 
+            $"Fecha: {DateTime.Now}\n" +
+            $"Nombre: {nombre}\n" +
+            $"PID: {pid}\n" +
+            $"Ruta: {ruta}\n" +
+            $"Argumentos: {argumentos}\n";
+
+        if (!string.IsNullOrWhiteSpace(ruta) && File.Exists(ruta))
+        {
+            var datos = System.Diagnostics.FileVersionInfo.GetVersionInfo(ruta);
+
+            diagnostico +=
+                $"Descripción: {datos.FileDescription}\n" +
+                $"Producto: {datos.ProductName}\n" +
+                $"Fabricante: {datos.CompanyName}\n" +
+                $"Nombre original: {datos.OriginalFilename}\n";
+        }
+
+        diagnostico +=
+            $"Detectado como instalador: {posibleInstalador}\n" +
+            "-----------------------------\n";
+
+        File.AppendAllText(
+            @"C:\ProgramData\ControlPC\diagnostico.txt",
+            diagnostico
+        );
+    }
+    catch
+    {
+        // Evitar que un error de diagnóstico interrumpa el monitor.
+    }
+}
 
     lock (bloqueoProcesos)
     {
@@ -156,6 +293,7 @@ monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
                 nombre = nombre,
                 pid = pid,
                 ruta = ruta,
+                argumentos = argumentos,
                 hora = hora.ToString("yyyy-MM-dd HH:mm:ss"),
                 mensaje = esWindowsInstaller
                     ? "Se detectó actividad de Windows Installer."
@@ -166,17 +304,19 @@ monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
             {
                 alertasDetectadas.RemoveAt(0);
             }
+
             // Guardar las alertas en el archivo JSON
-File.WriteAllText(
-    archivoAlertas,
-    JsonSerializer.Serialize(
-        alertasDetectadas,
-        new JsonSerializerOptions { WriteIndented = true }
-    )
-);
+            File.WriteAllText(
+                archivoAlertas,
+                JsonSerializer.Serialize(
+                    alertasDetectadas,
+                    new JsonSerializerOptions { WriteIndented = true }
+                )
+            );
         }
     }
 };
+
 
 
 monitorProcesos.Iniciar();
@@ -261,7 +401,10 @@ if (
         dispositivosAutorizados.Validar(tokenDispositivo);
 
     // Permitir tambien el token permanente de la PC
-    if (ruta == "/api/ventana-activa")
+    if (
+    ruta == "/api/ventana-activa" ||
+    ruta == "/api/alertas"
+)
     {
        byte[] tokenVentanaEsperado = Encoding.UTF8.GetBytes(token);
 byte[] tokenVentanaRecibido = Encoding.UTF8.GetBytes(tokenDispositivo);
