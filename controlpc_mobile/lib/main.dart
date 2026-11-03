@@ -1,7 +1,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-
+import 'servicios/emparejamiento.dart';
 void main() {
   runApp(const ControlPC());
 }
@@ -157,28 +157,43 @@ class EscanerQR extends StatefulWidget {
 class _EscanerQRState extends State<EscanerQR> {
   bool codigoDetectado = false;
 
+  String mensaje = 'Apuntá la cámara hacia el código QR de la computadora';
+
   void detectarCodigo(BarcodeCapture captura) {
-    if (codigoDetectado) return;
+  if (codigoDetectado) return;
 
-    final codigos = captura.barcodes;
+  final codigos = captura.barcodes;
+  if (codigos.isEmpty) return;
 
-    if (codigos.isEmpty) return;
+  final valor = codigos.first.rawValue;
+  if (valor == null || valor.isEmpty) return;
 
-    final valor = codigos.first.rawValue;
+  codigoDetectado = true;
 
-    if (valor == null || valor.isEmpty) return;
+  setState(() {
+    mensaje = 'QR detectado. Intentando conectar...';
+  });
 
-    codigoDetectado = true;
+  vincularComputadora(valor);
+}
+
+Future<void> vincularComputadora(String valor) async {
+  try {
+    await Emparejamiento().vincular(valor);
+
+    if (!mounted) return;
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Código QR detectado'),
-        content: SelectableText(valor),
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('¡Computadora vinculada!'),
+        content: const Text(
+          'El celular fue autorizado correctamente.',
+        ),
         actions: [
           TextButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
               Navigator.pop(context);
             },
             child: const Text('Aceptar'),
@@ -186,7 +201,31 @@ class _EscanerQRState extends State<EscanerQR> {
         ],
       ),
     );
+  } catch (error) {
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Error de vinculacion'),
+        content: Text(error.toString()),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+
+              setState(() {
+                codigoDetectado = false;
+                mensaje = 'Volvé a escanear el código QR';
+              });
+            },
+            child: const Text('Reintentar'),
+          ),
+        ],
+      ),
+    );
   }
+}
 
   @override
   Widget build(BuildContext context) {
@@ -230,4 +269,3 @@ class _EscanerQRState extends State<EscanerQR> {
     );
   }
 }
-  
