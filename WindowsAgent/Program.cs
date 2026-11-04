@@ -1,41 +1,150 @@
 using Microsoft.Win32;
-using System.IO;
+using System.Diagnostics;
 using System.Management;
-using System.Diagnostics;   
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
-using System.Text.Json;
-using System.Security.Cryptography.X509Certificates;
+
+// --------------------------------------------------
+// CONFIGURACIÓN INICIAL
+// --------------------------------------------------
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Configurar como servicio de Windows
 builder.Host.UseWindowsService(options =>
 {
     options.ServiceName = "ControlPC";
 });
 
-// Por ahora, solo acepta conexiones de esta PC
-var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
-store.Open(OpenFlags.ReadOnly);
+string carpeta = Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+    "ControlPC"
+);
 
-var certificado = store.Certificates
-    .Find(
-        X509FindType.FindByThumbprint,
-        "B10C8928142848F1DAC3769439702BB22E1BE941",
-        false
-    )
-    .OfType<X509Certificate2>()
-    .FirstOrDefault();
+string carpetaDiagnosticos = Path.Combine(carpeta, "Diagnosticos");
 
-store.Close();
+Directory.CreateDirectory(carpeta);
+Directory.CreateDirectory(carpetaDiagnosticos);
 
-if (certificado == null || !certificado.HasPrivateKey)
+// --------------------------------------------------
+// SISTEMA DE DIAGNÓSTICOS
+// --------------------------------------------------
+
+void EscribirLog(string archivo, string mensaje)
 {
-    throw new Exception("No se encontro el certificado HTTPS de ControlPC.");
+    try
+    {
+        string ruta = Path.Combine(carpetaDiagnosticos, archivo);
+
+        if (File.Exists(ruta))
+        {
+            FileInfo informacion = new FileInfo(ruta);
+
+            // Rotar el archivo cuando supere los 2 MB.
+            if (informacion.Length > 2 * 1024 * 1024)
+            {
+                string anterior = ruta + ".1";
+
+                if (File.Exists(anterior))
+                    File.Delete(anterior);
+
+                File.Move(ruta, anterior);
+            }
+        }
+
+        File.AppendAllText(
+            ruta,
+            $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {mensaje}{Environment.NewLine}"
+        );
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine("Error escribiendo diagnóstico: " + ex.Message);
+    }
+}
+
+// --------------------------------------------------
+// CERTIFICADO HTTPS
+// --------------------------------------------------
+
+
+// --------------------------------------------------
+// CERTIFICADO HTTPS AUTOMATICO
+// --------------------------------------------------
+
+string rutaCertificado = Path.Combine(carpeta, "controlpc.pfx");
+string rutaCertificadoPublico = Path.Combine(carpeta, "controlpc-public.cer");
+
+X509Certificate2 certificado;
+
+if (File.Exists(rutaCertificado))
+{
+    certificado = X509CertificateLoader.LoadPkcs12FromFile(
+        rutaCertificado,
+        null
+    );
+
+    if (!certificado.HasPrivateKey)
+    {
+        throw new Exception("El certificado no contiene clave privada.");
+    }
+
+    File.WriteAllBytes(
+        rutaCertificadoPublico,
+        certificado.Export(X509ContentType.Cert)
+    );
+}
+else
+{
+    using RSA clave = RSA.Create(2048);
+
+    var solicitud = new CertificateRequest(
+        "CN=ControlPC",
+        clave,
+        HashAlgorithmName.SHA256,
+        RSASignaturePadding.Pkcs1
+    );
+
+    solicitud.CertificateExtensions.Add(
+        new X509BasicConstraintsExtension(false, false, 0, false)
+    );
+
+    solicitud.CertificateExtensions.Add(
+        new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature |
+            X509KeyUsageFlags.KeyEncipherment,
+            false
+        )
+    );
+
+    solicitud.CertificateExtensions.Add(
+        new X509SubjectKeyIdentifierExtension(solicitud.PublicKey, false)
+    );
+
+    using X509Certificate2 temporal = solicitud.CreateSelfSigned(
+        DateTimeOffset.UtcNow.AddMinutes(-5),
+        DateTimeOffset.UtcNow.AddYears(5)
+    );
+
+    certificado = X509CertificateLoader.LoadPkcs12(
+        temporal.Export(X509ContentType.Pkcs12),
+        null
+    );
+
+    File.WriteAllBytes(
+        rutaCertificado,
+        certificado.Export(X509ContentType.Pkcs12)
+    );
+
+    File.WriteAllBytes(
+        rutaCertificadoPublico,
+        certificado.Export(X509ContentType.Cert)
+    );
 }
 
 builder.WebHost.ConfigureKestrel(opciones =>
@@ -46,21 +155,67 @@ builder.WebHost.ConfigureKestrel(opciones =>
     });
 });
 
-var app = builder.Build();
-var emparejamiento = new ControlPC.Agent.Emparejamiento();
-string archivoAlertas = Path.Combine(
-    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-    "ControlPC",
-    "alertas.json"
-);
 
-Directory.CreateDirectory(Path.GetDirectoryName(archivoAlertas)!);
+var app = builder.Build();
+
+EscribirLog("agente.log", "Iniciando ControlPC Agent.");
+
+// --------------------------------------------------
+// DATOS Y ARCHIVOS
+// --------------------------------------------------
+
+var emparejamiento = new ControlPC.Agent.Emparejamiento();
+var dispositivosAutorizados =
+    new ControlPC.Agent.DispositivosAutorizados(carpeta);
+
+var codigoDesvinculacion =
+    new ControlPC.Agent.CodigoDesvinculacion();
+
+string archivoID = Path.Combine(carpeta, "id.txt");
+
+string id;
+
+if (File.Exists(archivoID))
+{
+    id = File.ReadAllText(archivoID).Trim();
+}
+else
+{
+    id = Guid.NewGuid().ToString();
+    File.WriteAllText(archivoID, id);
+}
+
+string archivoToken = Path.Combine(carpeta, "api-token.txt");
+
+string token;
+
+if (File.Exists(archivoToken))
+{
+    token = File.ReadAllText(archivoToken).Trim();
+}
+else
+{
+    token = Convert.ToBase64String(
+        RandomNumberGenerator.GetBytes(32)
+    );
+
+    File.WriteAllText(archivoToken, token);
+}
+
+string archivoAlertas = Path.Combine(carpeta, "alertas.json");
+
 var procesosDetectados = new List<object>();
 var alertasDetectadas = new List<object>();
-// Última ventana activa detectada por ControlPC Desktop
-object? ventanaActiva = null;
+
+var bloqueoProcesos = new object();
 var bloqueoVentana = new object();
-// Recuperar las alertas guardadas anteriormente
+
+object? ventanaActiva = null;
+DateTime? ultimaActualizacionVentana = null;
+// --------------------------------------------------
+// RECUPERAR ALERTAS ANTERIORES
+// --------------------------------------------------
+
 void AgregarAlertas(JsonElement elemento)
 {
     if (elemento.ValueKind == JsonValueKind.Array)
@@ -87,7 +242,6 @@ if (File.Exists(archivoAlertas))
 
         AgregarAlertas(alertasGuardadas);
 
-        // Guardar nuevamente las alertas en una lista plana
         File.WriteAllText(
             archivoAlertas,
             JsonSerializer.Serialize(
@@ -95,16 +249,24 @@ if (File.Exists(archivoAlertas))
                 new JsonSerializerOptions { WriteIndented = true }
             )
         );
+
+        EscribirLog(
+            "agente.log",
+            $"Se recuperaron {alertasDetectadas.Count} alertas anteriores."
+        );
     }
-    catch
+    catch (Exception ex)
     {
-        Console.WriteLine("No se pudieron recuperar las alertas guardadas.");
+        EscribirLog(
+            "agente.log",
+            "No se pudieron recuperar las alertas: " + ex.Message
+        );
     }
 }
-var bloqueoProcesos = new object();
-var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
 
-
+// --------------------------------------------------
+// DETECCIÓN DE INSTALADORES
+// --------------------------------------------------
 
 bool TieneCaracteristicasDeInstalador(
     string ruta,
@@ -114,14 +276,15 @@ bool TieneCaracteristicasDeInstalador(
 {
     string nombreMinuscula = nombre.ToLowerInvariant();
     string argumentosMinuscula = argumentos.ToLowerInvariant();
-    // Excluir procesos que no son instaladores
-if (
-    nombreMinuscula == "cmd.exe" ||
-    nombreMinuscula == "cmake.exe"
-)
-{
-    return false;
-}
+
+    // Excluir procesos que no son instaladores.
+    if (
+        nombreMinuscula == "cmd.exe" ||
+        nombreMinuscula == "cmake.exe"
+    )
+    {
+        return false;
+    }
 
     if (nombreMinuscula == "msiexec.exe")
         return true;
@@ -131,7 +294,9 @@ if (
         nombreMinuscula == "install.exe" ||
         nombreMinuscula == "installer.exe"
     )
+    {
         return true;
+    }
 
     if (argumentosMinuscula.Contains(".msi"))
         return true;
@@ -141,11 +306,16 @@ if (
 
     try
     {
-        var datos = System.Diagnostics.FileVersionInfo.GetVersionInfo(ruta);
+        var datos = FileVersionInfo.GetVersionInfo(ruta);
 
-        string descripcion = (datos.FileDescription ?? "").ToLowerInvariant();
-        string producto = (datos.ProductName ?? "").ToLowerInvariant();
-        string original = (datos.OriginalFilename ?? "").ToLowerInvariant();
+        string descripcion =
+            (datos.FileDescription ?? "").ToLowerInvariant();
+
+        string producto =
+            (datos.ProductName ?? "").ToLowerInvariant();
+
+        string original =
+            (datos.OriginalFilename ?? "").ToLowerInvariant();
 
         bool descripcionInstalador =
             descripcion.Contains("installer") ||
@@ -170,312 +340,414 @@ if (
     }
 }
 
-monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
+// --------------------------------------------------
+// IDENTIFICAR UNA INSTALACIÓN PARA EVITAR DUPLICADOS
+// --------------------------------------------------
+
+string ObtenerClaveInstalacion(
+    string ruta,
+    string argumentos,
+    string nombre
+)
 {
-    // Diagnóstico temporal: registrar todos los procesos detectados
-    try
-    {
-        File.AppendAllText(
-            @"C:\ProgramData\ControlPC\procesos-diagnostico.txt",
-            $"{DateTime.Now} | {nombre} | PID: {pid}\n"
-        );
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine("Error de diagnóstico: " + ex.Message);
-    }
-
-    string ruta = "";
-    string argumentos = "";
-
-    // Intentar obtener la ruta y los argumentos del proceso
-    // hasta 3 veces por si Windows todavía no lo registró.
-    for (int intento = 0; intento < 3; intento++)
-    {
-        try
-        {
-            using var buscador = new ManagementObjectSearcher(
-                $"SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = {pid}"
-            );
-
-            using var resultados = buscador.Get();
-
-            foreach (ManagementObject proceso in resultados)
-            {
-                ruta = proceso["ExecutablePath"]?.ToString() ?? "";
-                argumentos = proceso["CommandLine"]?.ToString() ?? "";
-                proceso.Dispose();
-            }
-        }
-        catch
-        {
-            // Algunos procesos no permiten consultar estos datos.
-        }
-
-        if (ruta != "" && argumentos != "")
-        {
-            break;
-        }
-
-        Thread.Sleep(200);
-    }
-
-string nombreMinuscula = nombre.ToLowerInvariant();
-
-bool esWindowsInstaller =
-    nombreMinuscula == "msiexec.exe";
-
-bool posibleInstalador =
-    TieneCaracteristicasDeInstalador(
-        ruta,
+    // Buscar una ruta MSI entre los argumentos.
+    Match coincidencia = Regex.Match(
         argumentos,
-        nombre
+        @"(?i)""([^""]+\.msi)""|((?:[A-Z]:\\|\\\\)[^""\s]+\.msi)"
     );
-    // Diagnóstico temporal de instaladores
-if (nombre.Contains("7z", StringComparison.OrdinalIgnoreCase))
-{
+
+    string rutaMsi = "";
+
+    if (coincidencia.Success)
+    {
+        rutaMsi = coincidencia.Groups[1].Success
+            ? coincidencia.Groups[1].Value
+            : coincidencia.Groups[2].Value;
+    }
+
+    string identificador;
+
+    if (!string.IsNullOrWhiteSpace(rutaMsi))
+    {
+        identificador = rutaMsi;
+    }
+    else if (!string.IsNullOrWhiteSpace(ruta))
+    {
+        identificador = ruta;
+    }
+    else
+    {
+        identificador = nombre + "|" + argumentos;
+    }
+
     try
     {
-        string diagnostico = 
-            $"Fecha: {DateTime.Now}\n" +
-            $"Nombre: {nombre}\n" +
-            $"PID: {pid}\n" +
-            $"Ruta: {ruta}\n" +
-            $"Argumentos: {argumentos}\n";
-
-        if (!string.IsNullOrWhiteSpace(ruta) && File.Exists(ruta))
+        if (Path.IsPathRooted(identificador))
         {
-            var datos = System.Diagnostics.FileVersionInfo.GetVersionInfo(ruta);
-
-            diagnostico +=
-                $"Descripción: {datos.FileDescription}\n" +
-                $"Producto: {datos.ProductName}\n" +
-                $"Fabricante: {datos.CompanyName}\n" +
-                $"Nombre original: {datos.OriginalFilename}\n";
+            identificador = Path.GetFullPath(identificador);
         }
-
-        diagnostico +=
-            $"Detectado como instalador: {posibleInstalador}\n" +
-            "-----------------------------\n";
-
-        File.AppendAllText(
-            @"C:\ProgramData\ControlPC\diagnostico.txt",
-            diagnostico
-        );
     }
     catch
     {
-        // Evitar que un error de diagnóstico interrumpa el monitor.
+        // Si no se puede normalizar, se usa el texto original.
     }
+
+    return identificador.ToLowerInvariant();
 }
 
-    lock (bloqueoProcesos)
-    {
-        procesosDetectados.Add(new
-        {
-            nombre = nombre,
-            pid = pid,
-            hora = hora.ToString("yyyy-MM-dd HH:mm:ss")
-        });
+// --------------------------------------------------
+// MONITOR DE PROCESOS
+// --------------------------------------------------
 
-        if (procesosDetectados.Count > 200)
+var monitorProcesos = new ControlPC.Agent.MonitorProcesos();
+
+var ultimasAlertas = new Dictionary<string, DateTime>();
+
+monitorProcesos.ProcesoIniciado += (nombre, pid, hora) =>
+{
+    try
+    {
+        EscribirLog(
+            "procesos.log",
+            $"Proceso: {nombre} | PID: {pid}"
+        );
+
+        string ruta = "";
+        string argumentos = "";
+
+        // Intentar obtener la ruta y los argumentos.
+        for (int intento = 0; intento < 3; intento++)
         {
-            procesosDetectados.RemoveAt(0);
+            try
+            {
+                using var buscador = new ManagementObjectSearcher(
+                    $"SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = {pid}"
+                );
+
+                using var resultados = buscador.Get();
+
+                foreach (ManagementObject proceso in resultados)
+                {
+                    using (proceso)
+                    {
+                        ruta = proceso["ExecutablePath"]?.ToString() ?? "";
+                        argumentos = proceso["CommandLine"]?.ToString() ?? "";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                EscribirLog(
+                    "agente.log",
+                    $"No se pudo consultar el proceso {pid}: {ex.Message}"
+                );
+            }
+
+            if (!string.IsNullOrWhiteSpace(ruta))
+                break;
+
+            Thread.Sleep(200);
         }
+
+        bool esWindowsInstaller =
+            nombre.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase);
+
+        bool posibleInstalador =
+            TieneCaracteristicasDeInstalador(
+                ruta,
+                argumentos,
+                nombre
+            );
 
         if (posibleInstalador)
         {
-            alertasDetectadas.Add(new
-            {
-                tipo = esWindowsInstaller
-                    ? "Windows Installer"
-                    : "Posible instalador",
-                nombre = nombre,
-                pid = pid,
-                ruta = ruta,
-                argumentos = argumentos,
-                hora = hora.ToString("yyyy-MM-dd HH:mm:ss"),
-                mensaje = esWindowsInstaller
-                    ? "Se detectó actividad de Windows Installer."
-                    : "Se detectó un proceso con características de instalador."
-            });
+            string informacion = 
+                $"Nombre: {nombre}{Environment.NewLine}" +
+                $"PID: {pid}{Environment.NewLine}" +
+                $"Ruta: {ruta}{Environment.NewLine}" +
+                $"Argumentos: {argumentos}";
 
-            if (alertasDetectadas.Count > 200)
+            if (!string.IsNullOrWhiteSpace(ruta) && File.Exists(ruta))
             {
-                alertasDetectadas.RemoveAt(0);
+                try
+                {
+                    var datos = FileVersionInfo.GetVersionInfo(ruta);
+
+                    informacion +=
+                        $"{Environment.NewLine}Descripción: {datos.FileDescription}" +
+                        $"{Environment.NewLine}Producto: {datos.ProductName}" +
+                        $"{Environment.NewLine}Fabricante: {datos.CompanyName}" +
+                        $"{Environment.NewLine}Nombre original: {datos.OriginalFilename}";
+                }
+                catch
+                {
+                    // Los metadatos no siempre están disponibles.
+                }
             }
 
-            // Guardar las alertas en el archivo JSON
-            File.WriteAllText(
-                archivoAlertas,
-                JsonSerializer.Serialize(
-                    alertasDetectadas,
-                    new JsonSerializerOptions { WriteIndented = true }
-                )
-            );
+            EscribirLog("instaladores.log", informacion);
         }
+
+        lock (bloqueoProcesos)
+        {
+            procesosDetectados.Add(new
+            {
+                nombre = nombre,
+                pid = pid,
+                hora = hora.ToString("yyyy-MM-dd HH:mm:ss")
+            });
+
+            if (procesosDetectados.Count > 200)
+            {
+                procesosDetectados.RemoveAt(0);
+            }
+
+            if (posibleInstalador)
+            {
+                string clave = ObtenerClaveInstalacion(
+                    ruta,
+                    argumentos,
+                    nombre
+                );
+
+                bool duplicada = false;
+
+                if (ultimasAlertas.TryGetValue(clave, out DateTime ultimaHora))
+                {
+                    if ((hora - ultimaHora).TotalSeconds < 120)
+                    {
+                        duplicada = true;
+                    }
+                }
+
+                ultimasAlertas[clave] = hora;
+
+                // Limpiar claves antiguas.
+                foreach (string claveAntigua in ultimasAlertas
+                    .Where(x => (hora - x.Value).TotalMinutes > 10)
+                    .Select(x => x.Key)
+                    .ToList())
+                {
+                    ultimasAlertas.Remove(claveAntigua);
+                }
+
+                if (!duplicada)
+                {
+                    alertasDetectadas.Add(new
+                    {
+                        tipo = esWindowsInstaller
+                            ? "Windows Installer"
+                            : "Posible instalador",
+
+                        nombre = nombre,
+                        pid = pid,
+                        ruta = ruta,
+                        argumentos = argumentos,
+                        hora = hora.ToString("yyyy-MM-dd HH:mm:ss"),
+
+                        mensaje = esWindowsInstaller
+                            ? "Se detectó actividad de Windows Installer."
+                            : "Se detectó un proceso con características de instalador."
+                    });
+
+                    if (alertasDetectadas.Count > 200)
+                    {
+                        alertasDetectadas.RemoveAt(0);
+                    }
+
+                    try
+                    {
+                        File.WriteAllText(
+                            archivoAlertas,
+                            JsonSerializer.Serialize(
+                                alertasDetectadas,
+                                new JsonSerializerOptions
+                                {
+                                    WriteIndented = true
+                                }
+                            )
+                        );
+
+                        EscribirLog(
+                            "instaladores.log",
+                            $"ALERTA REGISTRADA: {nombre} | PID: {pid}"
+                        );
+                    }
+                    catch (Exception ex)
+                    {
+                        EscribirLog(
+                            "agente.log",
+                            "Error guardando alertas: " + ex.Message
+                        );
+                    }
+                }
+                else
+                {
+                    EscribirLog(
+                        "instaladores.log",
+                        $"Alerta duplicada omitida: {nombre} | PID: {pid}"
+                    );
+                }
+            }
+        }
+    }
+    catch (Exception ex)
+    {
+        EscribirLog(
+            "agente.log",
+            $"Error procesando evento de {nombre} ({pid}): {ex}"
+        );
     }
 };
 
+try
+{
+    monitorProcesos.Iniciar();
 
+    EscribirLog("agente.log", "Monitor de procesos iniciado correctamente.");
+}
+catch (Exception ex)
+{
+    EscribirLog(
+        "agente.log",
+        "No se pudo iniciar el monitor de procesos: " + ex
+    );
 
-monitorProcesos.Iniciar();
+    throw;
+}
+
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    monitorProcesos.Detener();
+
+    EscribirLog(
+        "agente.log",
+        "Monitor de procesos detenido."
+    );
+});
+
+// --------------------------------------------------
+// RENDIMIENTO
+// --------------------------------------------------
+
 using var cpu = new PerformanceCounter(
     "Processor",
     "% Processor Time",
     "_Total"
 );
-// Carpeta donde guardamos los datos
-string carpeta = Path.Combine(
-    Environment.GetFolderPath(
-        Environment.SpecialFolder.CommonApplicationData),
-    "ControlPC"
-);
 
-Directory.CreateDirectory(carpeta);
-var dispositivosAutorizados =
-    new ControlPC.Agent.DispositivosAutorizados(carpeta);
-
-    var codigoDesvinculacion =
-    new ControlPC.Agent.CodigoDesvinculacion();
-
-// Identificador permanente de la PC
-string archivoID = Path.Combine(carpeta, "id.txt");
-
-string id;
-
-if (File.Exists(archivoID))
-{
-    id = File.ReadAllText(archivoID).Trim();
-}
-else
-{
-    id = Guid.NewGuid().ToString();
-    File.WriteAllText(archivoID, id);
-}
-
-// Crear el token de seguridad
-string archivoToken = Path.Combine(carpeta, "api-token.txt");
-
-string token;
-
-if (File.Exists(archivoToken))
-{
-    token = File.ReadAllText(archivoToken).Trim();
-}
-else
-{
-    token = Convert.ToBase64String(
-        RandomNumberGenerator.GetBytes(32)
-    );
-
-    File.WriteAllText(archivoToken, token);
-}
-
-// Comprobar el token en cada solicitud
+// --------------------------------------------------
+// AUTENTICACIÓN
+// --------------------------------------------------
 
 app.Use(async (context, next) =>
 {
     string ruta = context.Request.Path.Value ?? "";
 
-    // El celular puede autenticarse con su propia credencial
-  // El celular puede autorizarse mediante un codigo temporal
-if (ruta == "/api/emparejamiento/autorizar")
-{
-    await next();
-    return;
-}
-// El celular puede consultar informacion basica de la PC
-if (
-    ruta == "/api/status" ||
-    ruta == "/api/procesos" ||
-    ruta == "/api/eventos" ||
-    ruta == "/api/alertas" ||
-    ruta == "/api/ventana-activa"
-)
-{
-    string tokenDispositivo =
-        context.Request.Headers["X-ControlPC-Token"].ToString();
+    // Autorizar el emparejamiento mediante código temporal.
+    if (ruta == "/api/emparejamiento/autorizar")
+    {
+        await next();
+        return;
+    }
 
-    bool autorizado =
-        dispositivosAutorizados.Validar(tokenDispositivo);
-
-    // Permitir tambien el token permanente de la PC
+    // Rutas que aceptan la credencial del celular.
     if (
-    ruta == "/api/ventana-activa" ||
-    ruta == "/api/alertas"
-)
+        ruta == "/api/status" ||
+        ruta == "/api/procesos" ||
+        ruta == "/api/eventos" ||
+        ruta == "/api/alertas" ||
+        ruta == "/api/ventana-activa"
+    )
     {
-       byte[] tokenVentanaEsperado = Encoding.UTF8.GetBytes(token);
-byte[] tokenVentanaRecibido = Encoding.UTF8.GetBytes(tokenDispositivo);
+        string tokenDispositivo =
+            context.Request.Headers["X-ControlPC-Token"].ToString();
 
-if (CryptographicOperations.FixedTimeEquals(
-    tokenVentanaEsperado, tokenVentanaRecibido))
+        bool autorizado =
+            dispositivosAutorizados.Validar(tokenDispositivo);
+
+        // La PC también puede enviar datos de ventana y alertas.
+        if (
+            ruta == "/api/ventana-activa" ||
+            ruta == "/api/alertas"
+        )
         {
-            autorizado = true;
+            byte[] tokenEsperado = Encoding.UTF8.GetBytes(token);
+            byte[] tokenRecibido = Encoding.UTF8.GetBytes(tokenDispositivo);
+
+            if (CryptographicOperations.FixedTimeEquals(
+                tokenEsperado,
+                tokenRecibido))
+            {
+                autorizado = true;
+            }
         }
-    }
 
-    if (autorizado)
-    {
-        await next();
+        if (autorizado)
+        {
+            await next();
+            return;
+        }
+
+        context.Response.StatusCode = 401;
+
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "Dispositivo no autorizado."
+        });
+
         return;
     }
 
-    context.Response.StatusCode = 401;
-
-    await context.Response.WriteAsJsonAsync(new
+    // Confirmar desvinculación con credencial del celular.
+    if (ruta == "/api/desvinculacion/confirmar")
     {
-        error = "Dispositivo no autorizado."
-    });
+        string tokenDispositivo =
+            context.Request.Headers["X-ControlPC-Token"].ToString();
 
-    return;
-}
-// El celular puede autenticarse con su propia credencial
-if (ruta == "/api/desvinculacion/confirmar")
-{
-    string tokenDispositivo =
-        context.Request.Headers["X-ControlPC-Token"].ToString();
+        if (dispositivosAutorizados.Validar(tokenDispositivo))
+        {
+            await next();
+            return;
+        }
 
-    if (dispositivosAutorizados.Validar(tokenDispositivo))
-    {
-        await next();
+        context.Response.StatusCode = 401;
+
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "Dispositivo no autorizado."
+        });
+
         return;
     }
 
-    context.Response.StatusCode = 401;
-
-    await context.Response.WriteAsJsonAsync(new
-    {
-        error = "Dispositivo no autorizado."
-    });
-
-    return;
-}
-
-    // Las demás rutas requieren el token de la PC
-string tokenRecibido =
+    // Las demás rutas requieren el token permanente de la PC.
+    string tokenPcTexto =
     context.Request.Headers["X-ControlPC-Token"].ToString();
 
 byte[] tokenPcEsperado = Encoding.UTF8.GetBytes(token);
-byte[] tokenPcRecibido = Encoding.UTF8.GetBytes(tokenRecibido);
+byte[] tokenPcRecibido = Encoding.UTF8.GetBytes(tokenPcTexto);
 
-if (!CryptographicOperations.FixedTimeEquals(
-    tokenPcEsperado, tokenPcRecibido))
-{
-    context.Response.StatusCode = 401;
-
-    await context.Response.WriteAsJsonAsync(new
+    if (!CryptographicOperations.FixedTimeEquals(
+        tokenPcEsperado,
+        tokenPcRecibido))
     {
-        error = "Acceso no autorizado."
-    });
+        context.Response.StatusCode = 401;
 
-    return;
-}
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "Acceso no autorizado."
+        });
 
-await next();
+        return;
+    }
+
+    await next();
 });
 
+// --------------------------------------------------
+// EMPAREJAMIENTO
+// --------------------------------------------------
 
 app.MapPost("/api/emparejamiento/generar", () =>
 {
@@ -488,7 +760,10 @@ app.MapPost("/api/emparejamiento/generar", () =>
     });
 });
 
-// Generar codigo para desvincular el celular
+// --------------------------------------------------
+// DESVINCULACIÓN
+// --------------------------------------------------
+
 app.MapPost("/api/desvinculacion/generar", () =>
 {
     string? dispositivoId = dispositivosAutorizados.ObtenerId();
@@ -518,15 +793,16 @@ app.MapPost("/api/desvinculacion/generar", () =>
     }
 });
 
-
-// Confirmar la desvinculacion del celular
 app.MapPost("/api/desvinculacion/confirmar", (HttpRequest request) =>
 {
     string codigo = request.Headers["X-ControlPC-Codigo"].ToString();
-    string token = request.Headers["X-ControlPC-Token"].ToString();
+    string tokenDispositivo =
+        request.Headers["X-ControlPC-Token"].ToString();
 
-    if (string.IsNullOrWhiteSpace(codigo) ||
-        string.IsNullOrWhiteSpace(token))
+    if (
+        string.IsNullOrWhiteSpace(codigo) ||
+        string.IsNullOrWhiteSpace(tokenDispositivo)
+    )
     {
         return Results.BadRequest(new
         {
@@ -534,15 +810,15 @@ app.MapPost("/api/desvinculacion/confirmar", (HttpRequest request) =>
         });
     }
 
-    if (!dispositivosAutorizados.Validar(token))
-    {
+    if (!dispositivosAutorizados.Validar(tokenDispositivo))
         return Results.Unauthorized();
-    }
 
     string? dispositivoId = dispositivosAutorizados.ObtenerId();
 
-    if (dispositivoId == null ||
-        !codigoDesvinculacion.Validar(codigo, dispositivoId))
+    if (
+        dispositivoId == null ||
+        !codigoDesvinculacion.Validar(codigo, dispositivoId)
+    )
     {
         return Results.Unauthorized();
     }
@@ -550,9 +826,9 @@ app.MapPost("/api/desvinculacion/confirmar", (HttpRequest request) =>
     bool revocado = dispositivosAutorizados.Revocar(dispositivoId);
 
     if (!revocado)
-    {
         return Results.NotFound();
-    }
+
+    EscribirLog("agente.log", "Se desvinculó el celular autorizado.");
 
     return Results.Ok(new
     {
@@ -560,44 +836,61 @@ app.MapPost("/api/desvinculacion/confirmar", (HttpRequest request) =>
     });
 });
 
+// --------------------------------------------------
+// AUTORIZAR CELULAR
+// --------------------------------------------------
 
-app.MapPost("/api/emparejamiento/autorizar", (HttpRequest request) =>
-{
-    string codigo = request.Headers["X-ControlPC-Codigo"].ToString();
-    string nombre = request.Headers["X-ControlPC-Dispositivo"].ToString();
-
-    if (string.IsNullOrWhiteSpace(codigo))
-        return Results.BadRequest(new { mensaje = "Falta el codigo temporal." });
-
-    if (string.IsNullOrWhiteSpace(nombre))
-        return Results.BadRequest(new { mensaje = "Falta el nombre del dispositivo." });
-
-    if (nombre.Length > 50)
-        return Results.BadRequest(new { mensaje = "El nombre es demasiado largo." });
-
-    if (!emparejamiento.ValidarCodigo(codigo))
-        return Results.Unauthorized();
-
-  if (dispositivosAutorizados.TieneDispositivoAutorizado())
-{
-    return Results.Conflict(new
+    app.MapPost("/api/emparejamiento/autorizar", (HttpRequest request) =>
     {
-        mensaje = "Esta PC ya tiene un celular autorizado."
+        string codigo = request.Headers["X-ControlPC-Codigo"].ToString();
+        string nombre = request.Headers["X-ControlPC-Dispositivo"].ToString();
+
+        if (string.IsNullOrWhiteSpace(codigo))
+            return Results.BadRequest(new { mensaje = "Falta el codigo temporal." });
+
+        if (string.IsNullOrWhiteSpace(nombre))
+            return Results.BadRequest(new { mensaje = "Falta el nombre del dispositivo." });
+
+        if (nombre.Length > 50)
+            return Results.BadRequest(new { mensaje = "El nombre es demasiado largo." });
+
+        bool codigoValido = emparejamiento.ValidarCodigo(codigo);
+
+EscribirLog(
+    "agente.log",
+    $"Intento de vinculación. Longitud del código recibido: {codigo.Length}. Resultado: {(codigoValido ? "VÁLIDO" : "INVÁLIDO")}."
+);
+
+if (!codigoValido)
+    return Results.Unauthorized();
+
+        if (dispositivosAutorizados.TieneDispositivoAutorizado())
+        {
+            return Results.Conflict(new
+            {
+                mensaje = "Esta PC ya tiene un celular autorizado."
+            });
+        }
+
+        var dispositivo = dispositivosAutorizados.Registrar(nombre);
+
+        EscribirLog(
+            "agente.log",
+            $"Se autorizó un dispositivo: {nombre}."
+        );
+
+        return Results.Ok(new
+        {
+            id = dispositivo.id,
+            token = dispositivo.token,
+            mensaje = "Dispositivo autorizado correctamente."
+        });
     });
-}
 
-var dispositivo = dispositivosAutorizados.Registrar(nombre);
+// --------------------------------------------------
+// ESTADO DE LA PC
+// --------------------------------------------------
 
-    return Results.Ok(new
-    {
-        id = dispositivo.id,
-        token = dispositivo.token,
-        mensaje = "Dispositivo autorizado correctamente."
-    });
-});
-
-// Consultar el estado de la PC
-// Consultar estado e información del sistema
 app.MapGet("/api/status", () =>
 {
     string versionWindows = "Desconocida";
@@ -605,8 +898,8 @@ app.MapGet("/api/status", () =>
     using (RegistryKey? clave = Registry.LocalMachine.OpenSubKey(
         @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
     {
-        versionWindows = clave?.GetValue("ProductName")?.ToString()
-            ?? "Desconocida";
+        versionWindows =
+            clave?.GetValue("ProductName")?.ToString() ?? "Desconocida";
     }
 
     return Results.Ok(new
@@ -616,12 +909,18 @@ app.MapGet("/api/status", () =>
         estado = "Funcionando",
         version = "0.3",
         sistemaOperativo = versionWindows,
-        arquitectura = Environment.Is64BitOperatingSystem ? "64 bits" : "32 bits",
+        arquitectura = Environment.Is64BitOperatingSystem
+            ? "64 bits"
+            : "32 bits",
         tiempoEncendida = TimeSpan.FromMilliseconds(
             Environment.TickCount64
         ).ToString(@"d\.hh\:mm\:ss")
     });
 });
+
+// --------------------------------------------------
+// INFORMACIÓN DEL EQUIPO
+// --------------------------------------------------
 
 app.MapGet("/api/equipo", () =>
 {
@@ -636,8 +935,11 @@ app.MapGet("/api/equipo", () =>
     {
         foreach (ManagementObject resultado in buscador.Get())
         {
-            ramTotal = Convert.ToDouble(resultado["TotalVisibleMemorySize"]);
-            ramDisponible = Convert.ToDouble(resultado["FreePhysicalMemory"]);
+            using (resultado)
+            {
+                ramTotal = Convert.ToDouble(resultado["TotalVisibleMemorySize"]);
+                ramDisponible = Convert.ToDouble(resultado["FreePhysicalMemory"]);
+            }
         }
     }
 
@@ -648,6 +950,11 @@ app.MapGet("/api/equipo", () =>
         ramDisponibleGB = Math.Round(ramDisponible / 1024 / 1024, 2)
     });
 });
+
+// --------------------------------------------------
+// DISCOS
+// --------------------------------------------------
+
 app.MapGet("/api/discos", () =>
 {
     var discos = DriveInfo.GetDrives()
@@ -656,13 +963,25 @@ app.MapGet("/api/discos", () =>
         {
             unidad = d.Name,
             nombre = d.VolumeLabel,
-            espacioTotalGB = Math.Round((double)d.TotalSize / 1024 / 1024 / 1024, 2),
-            espacioDisponibleGB = Math.Round((double)d.AvailableFreeSpace / 1024 / 1024 / 1024, 2),
-            espacioUsadoGB = Math.Round((double)(d.TotalSize - d.AvailableFreeSpace) / 1024 / 1024 / 1024, 2)
+            espacioTotalGB = Math.Round(
+                (double)d.TotalSize / 1024 / 1024 / 1024, 2
+            ),
+            espacioDisponibleGB = Math.Round(
+                (double)d.AvailableFreeSpace / 1024 / 1024 / 1024, 2
+            ),
+            espacioUsadoGB = Math.Round(
+                (double)(d.TotalSize - d.AvailableFreeSpace) /
+                1024 / 1024 / 1024, 2
+            )
         });
 
     return Results.Ok(discos);
 });
+
+// --------------------------------------------------
+// RENDIMIENTO
+// --------------------------------------------------
+
 app.MapGet("/api/rendimiento", async () =>
 {
     cpu.NextValue();
@@ -680,13 +999,19 @@ app.MapGet("/api/rendimiento", async () =>
     {
         foreach (ManagementObject resultado in buscador.Get())
         {
-            ramTotal = Convert.ToDouble(resultado["TotalVisibleMemorySize"]);
-            ramDisponible = Convert.ToDouble(resultado["FreePhysicalMemory"]);
+            using (resultado)
+            {
+                ramTotal = Convert.ToDouble(resultado["TotalVisibleMemorySize"]);
+                ramDisponible = Convert.ToDouble(resultado["FreePhysicalMemory"]);
+            }
         }
     }
 
     double ramUsada = ramTotal - ramDisponible;
-    double porcentajeRAM = (ramUsada / ramTotal) * 100;
+
+    double porcentajeRAM = ramTotal > 0
+        ? (ramUsada / ramTotal) * 100
+        : 0;
 
     return Results.Ok(new
     {
@@ -696,6 +1021,10 @@ app.MapGet("/api/rendimiento", async () =>
         porcentajeRAM = Math.Round(porcentajeRAM, 2)
     });
 });
+
+// --------------------------------------------------
+// PROCESOS ACTIVOS
+// --------------------------------------------------
 
 app.MapGet("/api/procesos", () =>
 {
@@ -737,9 +1066,16 @@ app.MapGet("/api/procesos", () =>
     }
 
     return Results.Ok(
-        procesos.OrderBy(p => p.GetType().GetProperty("nombre")?.GetValue(p))
+        procesos.OrderBy(
+            p => p.GetType().GetProperty("nombre")?.GetValue(p)
+        )
     );
 });
+
+// --------------------------------------------------
+// EVENTOS Y ALERTAS
+// --------------------------------------------------
+
 app.MapGet("/api/eventos", () =>
 {
     lock (bloqueoProcesos)
@@ -747,6 +1083,7 @@ app.MapGet("/api/eventos", () =>
         return Results.Ok(procesosDetectados.ToList());
     }
 });
+
 app.MapGet("/api/alertas", () =>
 {
     lock (bloqueoProcesos)
@@ -754,11 +1091,17 @@ app.MapGet("/api/alertas", () =>
         return Results.Ok(alertasDetectadas.ToList());
     }
 });
-// Recibir la ventana activa desde ControlPC Desktop
+
+// --------------------------------------------------
+// VENTANA ACTIVA
+// --------------------------------------------------
+
 app.MapPost("/api/ventana-activa", (VentanaActiva datos) =>
 {
-    if (string.IsNullOrWhiteSpace(datos.Nombre) ||
-        string.IsNullOrWhiteSpace(datos.Titulo))
+    if (
+        string.IsNullOrWhiteSpace(datos.Nombre) ||
+        string.IsNullOrWhiteSpace(datos.Titulo)
+    )
     {
         return Results.BadRequest(new
         {
@@ -767,15 +1110,17 @@ app.MapPost("/api/ventana-activa", (VentanaActiva datos) =>
     }
 
     lock (bloqueoVentana)
+{
+    ventanaActiva = new
     {
-        ventanaActiva = new
-        {
-            nombre = datos.Nombre,
-            titulo = datos.Titulo,
-            pid = datos.Pid,
-            hora = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
-        };
-    }
+        nombre = datos.Nombre,
+        titulo = datos.Titulo,
+        pid = datos.Pid,
+        hora = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+    };
+
+    ultimaActualizacionVentana = DateTime.UtcNow;
+}
 
     return Results.Ok(new
     {
@@ -783,15 +1128,29 @@ app.MapPost("/api/ventana-activa", (VentanaActiva datos) =>
     });
 });
 
-// Consultar la última ventana activa desde Android
 app.MapGet("/api/ventana-activa", () =>
 {
     lock (bloqueoVentana)
     {
+        if (ultimaActualizacionVentana == null ||
+            DateTime.UtcNow - ultimaActualizacionVentana.Value >
+            TimeSpan.FromSeconds(8))
+        {
+            return Results.Ok(null);
+        }
+
         return Results.Ok(ventanaActiva);
     }
 });
+
+// --------------------------------------------------
+// INICIAR AGENTE
+// --------------------------------------------------
+
+EscribirLog("agente.log", "ControlPC Agent listo. Puerto HTTPS: 5055.");
+
 app.Run();
+
 public record VentanaActiva(
     string Nombre,
     string Titulo,

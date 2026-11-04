@@ -4,43 +4,99 @@ using System.Management;
 
 namespace ControlPC.Agent
 {
-    public class MonitorProcesos
+    public class MonitorProcesos : IDisposable
     {
         private ManagementEventWatcher? monitor;
+        private readonly object bloqueo = new object();
+        private bool iniciado;
 
         public event Action<string, int, DateTime>? ProcesoIniciado;
 
         public void Iniciar()
         {
-            WqlEventQuery consulta = new WqlEventQuery(
-                "SELECT * FROM Win32_ProcessStartTrace"
-            );
-
-            monitor = new ManagementEventWatcher(consulta);
-
-            monitor.EventArrived += (sender, e) =>
+            lock (bloqueo)
             {
-                string nombre = e.NewEvent["ProcessName"]?.ToString()
-                    ?? "Desconocido";
+                if (iniciado)
+                    return;
 
-                int pid = Convert.ToInt32(e.NewEvent["ProcessID"]);
+                try
+                {
+                    WqlEventQuery consulta = new WqlEventQuery(
+                        "SELECT * FROM Win32_ProcessStartTrace"
+                    );
 
-                DateTime hora = DateTime.Now;
+                    monitor = new ManagementEventWatcher(consulta);
 
-                ProcesoIniciado?.Invoke(nombre, pid, hora);
-            };
+                    monitor.EventArrived += (sender, e) =>
+                    {
+                        try
+                        {
+                            string nombre =
+                                e.NewEvent["ProcessName"]?.ToString()
+                                ?? "Desconocido";
 
-            monitor.Start();
+                            int pid = Convert.ToInt32(
+                                e.NewEvent["ProcessID"]
+                            );
+
+                            ProcesoIniciado?.Invoke(
+                                nombre,
+                                pid,
+                                DateTime.Now
+                            );
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine(
+                                "Error procesando evento WMI: " + ex.Message
+                            );
+                        }
+                    };
+
+                    monitor.Start();
+                    iniciado = true;
+
+                    Console.WriteLine("Monitor de procesos iniciado.");
+                }
+                catch
+                {
+                    monitor?.Dispose();
+                    monitor = null;
+                    iniciado = false;
+                    throw;
+                }
+            }
         }
 
         public void Detener()
         {
-            if (monitor != null)
+            lock (bloqueo)
             {
-                monitor.Stop();
-                monitor.Dispose();
-                monitor = null;
+                if (monitor == null)
+                    return;
+
+                try
+                {
+                    monitor.Stop();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine(
+                        "Error deteniendo monitor: " + ex.Message
+                    );
+                }
+                finally
+                {
+                    monitor.Dispose();
+                    monitor = null;
+                    iniciado = false;
+                }
             }
+        }
+
+        public void Dispose()
+        {
+            Detener();
         }
     }
 }

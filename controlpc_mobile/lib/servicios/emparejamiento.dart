@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/io_client.dart';
 
@@ -9,14 +10,17 @@ class ComputadoraVinculada {
   final String nombre;
   final String direccion;
   final String token;
+  final String huella;
 
   ComputadoraVinculada({
     required this.id,
     required this.nombre,
     required this.direccion,
     required this.token,
+    required this.huella,
   });
 }
+
 class VentanaActiva {
   final String nombre;
   final String titulo;
@@ -43,25 +47,19 @@ class VentanaActiva {
 class Emparejamiento {
   final almacenamiento = const FlutterSecureStorage();
 
-  static const String huellaCertificado =
-      'B10C8928142848F1DAC3769439702BB22E1BE941';
-
-  String convertirHex(List<int> bytes) {
-    return bytes
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
+  String calcularHuella(List<int> certificado) {
+    return sha256.convert(certificado).toString().toUpperCase();
   }
 
-  HttpClient crearCliente(Uri servidor) {
+  HttpClient crearCliente(Uri servidor, String huellaEsperada) {
     final cliente = HttpClient();
 
     cliente.badCertificateCallback = (certificado, host, port) {
-      final huella = convertirHex(certificado.sha1);
+      final huella = calcularHuella(certificado.der);
 
       return host == servidor.host &&
           port == servidor.port &&
-          huella == huellaCertificado;
+          huella == huellaEsperada;
     };
 
     return cliente;
@@ -69,6 +67,7 @@ class Emparejamiento {
 
   Future<void> vincular(String contenidoQR) async {
     final datos = jsonDecode(contenidoQR);
+    
 
     if (datos is! Map<String, dynamic>) {
       throw Exception('El QR no tiene un formato valido.');
@@ -76,12 +75,21 @@ class Emparejamiento {
 
     final direccion = datos['direccion'];
     final codigo = datos['codigo'];
+    final huella = datos['huella'];
 
     if (direccion is! String ||
         codigo is! String ||
+        huella is! String ||
         direccion.isEmpty ||
-        codigo.isEmpty) {
+        codigo.isEmpty ||
+        huella.isEmpty) {
       throw Exception('Faltan datos en el codigo QR.');
+    }
+
+    final huellaNormalizada = huella.toUpperCase();
+
+    if (!RegExp(r'^[A-F0-9]{64}$').hasMatch(huellaNormalizada)) {
+      throw Exception('La huella del certificado no es valida.');
     }
 
     final servidor = Uri.parse(direccion);
@@ -92,7 +100,7 @@ class Emparejamiento {
       throw Exception('La direccion de la computadora no es valida.');
     }
 
-    final clienteHttp = crearCliente(servidor);
+    final clienteHttp = crearCliente(servidor, huellaNormalizada);
     final cliente = IOClient(clienteHttp);
 
     try {
@@ -102,7 +110,7 @@ class Emparejamiento {
           'X-ControlPC-Codigo': codigo,
           'X-ControlPC-Dispositivo': 'ControlPC Mobile',
         },
-      );
+      ).timeout(const Duration(seconds: 10));
 
       if (respuesta.statusCode != 200) {
         throw Exception(
@@ -127,6 +135,10 @@ class Emparejamiento {
       await almacenamiento.write(key: 'token_$id', value: token);
       await almacenamiento.write(key: 'direccion_$id', value: direccion);
       await almacenamiento.write(key: 'nombre_$id', value: 'Computadora $id');
+      await almacenamiento.write(
+        key: 'huella_$id',
+        value: huellaNormalizada,
+      );
     } finally {
       cliente.close();
     }
@@ -143,8 +155,9 @@ class Emparejamiento {
 
       final direccion = datos['direccion_$id'];
       final nombre = datos['nombre_$id'];
+      final huella = datos['huella_$id'];
 
-      if (direccion == null) continue;
+      if (direccion == null || huella == null) continue;
 
       computadoras.add(
         ComputadoraVinculada(
@@ -152,6 +165,7 @@ class Emparejamiento {
           nombre: nombre ?? 'Computadora',
           direccion: direccion,
           token: entrada.value,
+          huella: huella,
         ),
       );
     }
@@ -159,9 +173,9 @@ class Emparejamiento {
     return computadoras;
   }
 
-   Future<bool> estaConectada(ComputadoraVinculada computadora) async {
+  Future<bool> estaConectada(ComputadoraVinculada computadora) async {
     final servidor = Uri.parse(computadora.direccion);
-    final clienteHttp = crearCliente(servidor);
+    final clienteHttp = crearCliente(servidor, computadora.huella);
     final cliente = IOClient(clienteHttp);
 
     try {
@@ -181,9 +195,10 @@ class Emparejamiento {
   }
 
   Future<VentanaActiva?> obtenerVentanaActiva(
-      ComputadoraVinculada computadora) async {
+    ComputadoraVinculada computadora,
+  ) async {
     final servidor = Uri.parse(computadora.direccion);
-    final clienteHttp = crearCliente(servidor);
+    final clienteHttp = crearCliente(servidor, computadora.huella);
     final cliente = IOClient(clienteHttp);
 
     try {

@@ -6,9 +6,16 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using QRCoder;
 using ControlPC.Desktop.Servicios;
+using System.IO;
+using System.Linq;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Net;
 
 namespace ControlPC.Desktop
 {
+    
     public partial class Form1 : Form
     {
         private PictureBox imagenQR;
@@ -86,13 +93,16 @@ private bool salirDeControlPC = false;
                     int segundos = documento.RootElement
                         .GetProperty("venceEnSegundos").GetInt32();
 
-                    string ip = "192.168.1.8";
+                    string ip = ObtenerIPLocal();
+string huella = ObtenerHuellaCertificado();
 
-                    string contenidoQR = JsonSerializer.Serialize(new
-                    {
-                        direccion = "https://" + ip + ":5055",
-                        codigo = codigo
-                    });
+string contenidoQR = JsonSerializer.Serialize(new
+{
+    direccion = "https://" + ip + ":5055",
+    codigo = codigo,
+    huella = huella
+});
+
 
                     using QRCodeGenerator generador = new QRCodeGenerator();
 
@@ -267,7 +277,47 @@ protected override void OnFormClosed(FormClosedEventArgs e)
     iconoBandeja.Visible = false;
     iconoBandeja.Dispose();
 
-    base.OnFormClosed(e);
+        base.OnFormClosed(e);
 }
+
+private string ObtenerIPLocal()
+{
+    foreach (NetworkInterface interfaz in NetworkInterface.GetAllNetworkInterfaces())
+    {
+        if (interfaz.OperationalStatus != OperationalStatus.Up)
+            continue;
+
+        var propiedades = interfaz.GetIPProperties();
+
+        if (!propiedades.GatewayAddresses.Any(g =>
+            g.Address.AddressFamily == AddressFamily.InterNetwork))
+            continue;
+
+        foreach (var direccion in propiedades.UnicastAddresses)
+        {
+            if (direccion.Address.AddressFamily == AddressFamily.InterNetwork &&
+                !IPAddress.IsLoopback(direccion.Address))
+            {
+                return direccion.Address.ToString();
+            }
+        }
     }
+
+    throw new Exception("No se encontró una IP local válida.");
+}
+
+private string ObtenerHuellaCertificado()
+{
+    string ruta = @"C:\ProgramData\ControlPC\controlpc-public.cer";
+
+    if (!File.Exists(ruta))
+        throw new Exception("No se encontró el certificado público del Agente.");
+
+    using var certificado = X509CertificateLoader.LoadCertificateFromFile(ruta);
+
+    return certificado.GetCertHashString(
+        System.Security.Cryptography.HashAlgorithmName.SHA256
+    );
+}
+}
 }
