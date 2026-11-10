@@ -85,9 +85,12 @@ X509Certificate2 certificado;
 if (File.Exists(rutaCertificado))
 {
     certificado = X509CertificateLoader.LoadPkcs12FromFile(
-        rutaCertificado,
-        null
-    );
+    rutaCertificado,
+    null,
+    X509KeyStorageFlags.MachineKeySet |
+    X509KeyStorageFlags.PersistKeySet |
+    X509KeyStorageFlags.Exportable
+);
 
     if (!certificado.HasPrivateKey)
     {
@@ -131,10 +134,11 @@ else
         DateTimeOffset.UtcNow.AddYears(5)
     );
 
-    certificado = X509CertificateLoader.LoadPkcs12(
-        temporal.Export(X509ContentType.Pkcs12),
-        null
-    );
+   certificado = X509CertificateLoader.LoadPkcs12(
+    temporal.Export(X509ContentType.Pkcs12),
+    null,
+    X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet
+);
 
     File.WriteAllBytes(
         rutaCertificado,
