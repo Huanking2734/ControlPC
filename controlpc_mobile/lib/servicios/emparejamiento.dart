@@ -52,18 +52,26 @@ class Emparejamiento {
   }
 
   HttpClient crearCliente(Uri servidor, String huellaEsperada) {
-    final cliente = HttpClient();
+  final cliente = HttpClient();
 
-    cliente.badCertificateCallback = (certificado, host, port) {
-      final huella = calcularHuella(certificado.der);
+  cliente.badCertificateCallback = (certificado, host, port) {
+    final huella = calcularHuella(certificado.der);
 
-      return host == servidor.host &&
-          port == servidor.port &&
-          huella == huellaEsperada;
-    };
+    final coincideHost = host == servidor.host;
+    final coincidePuerto = port == servidor.port;
+    final coincideHuella = huella == huellaEsperada;
+    print('CONTROLPC TLS - Huella recibida: $huella');
+print('CONTROLPC TLS - Huella guardada: $huellaEsperada');
 
-    return cliente;
-  }
+    print('CONTROLPC TLS - Host correcto: $coincideHost');
+    print('CONTROLPC TLS - Puerto correcto: $coincidePuerto');
+    print('CONTROLPC TLS - Huella correcta: $coincideHuella');
+
+    return coincideHost && coincidePuerto && coincideHuella;
+  };
+
+  return cliente;
+}
 
   Future<void> vincular(String contenidoQR) async {
     final datos = jsonDecode(contenidoQR);
@@ -174,25 +182,29 @@ class Emparejamiento {
   }
 
   Future<bool> estaConectada(ComputadoraVinculada computadora) async {
-    final servidor = Uri.parse(computadora.direccion);
-    final clienteHttp = crearCliente(servidor, computadora.huella);
-    final cliente = IOClient(clienteHttp);
+  final servidor = Uri.parse(computadora.direccion);
+  final clienteHttp = crearCliente(servidor, computadora.huella);
+  final cliente = IOClient(clienteHttp);
 
-    try {
-      final respuesta = await cliente
-          .get(
-            servidor.resolve('/api/status'),
-            headers: {'X-ControlPC-Token': computadora.token},
-          )
-          .timeout(const Duration(seconds: 5));
+  try {
+    final respuesta = await cliente
+        .get(
+          servidor.resolve('/api/status'),
+          headers: {'X-ControlPC-Token': computadora.token},
+        )
+        .timeout(const Duration(seconds: 5));
 
-      return respuesta.statusCode == 200;
-    } catch (_) {
-      return false;
-    } finally {
-      cliente.close();
-    }
+    print('CONTROLPC - HTTP: ${respuesta.statusCode}');
+    print('CONTROLPC - RESPUESTA: ${respuesta.body}');
+
+    return respuesta.statusCode == 200;
+  } catch (error) {
+    print('CONTROLPC - ERROR: $error');
+    return false;
+  } finally {
+    cliente.close();
   }
+}
 
   Future<VentanaActiva?> obtenerVentanaActiva(
     ComputadoraVinculada computadora,
