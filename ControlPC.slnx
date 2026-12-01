@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/ControlPC.Desktop_simulacion/">
+    <Project Path="ControlPC.Desktop_simulacion/ControlPC.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/WindowsAgent/">
+    <Project Path="WindowsAgent/ControlPC.Agent.csproj" />
+  </Folder>
+  <Project Path="ControlPC.Desktop/ControlPC.Desktop.csproj" />
+  <Project Path="ControlPC.Server/ControlPC.Server.csproj" />
+</Solution>
